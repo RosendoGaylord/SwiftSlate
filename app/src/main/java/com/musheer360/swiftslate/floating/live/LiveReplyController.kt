@@ -37,6 +37,18 @@ internal class LiveReplyController(
     private var epoch = 0L
     private var job: Job? = null
     private var activeTarget: ChatTarget? = null
+    private var windowCheck: Job? = null
+
+    // IME transitions can briefly remove the focused input from the accessibility tree.
+    // Only retry a missing snapshot. A positively identified different target never qualifies.
+    private suspend fun settledScreen(): ChatScreen? {
+        repeat(4) {
+            val snapshot = runCatching { screen.read() }.getOrNull()
+            if (snapshot != null) return snapshot
+            delay(120)
+        }
+        return screen.read()
+    }
 
     fun start(mode: LiveReplyMode) {
         stop()
@@ -45,7 +57,7 @@ internal class LiveReplyController(
         job = scope.launch(Dispatchers.Main) {
             try {
                 delay(350) // let the non-focusable robot menu detach
-                val first = screen.read()
+                val first = settledScreen()
                 if (first == null) {
                     notify("Open a supported chat and its message field first.")
                     return@launch
@@ -65,7 +77,10 @@ internal class LiveReplyController(
                 val oneShot = mode == LiveReplyMode.DRAFT && !first.strictChat
                 while (isActive && token == epoch && SystemClock.elapsedRealtime() < deadline) {
                     if (service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) break
-                    val current = screen.read() ?: break
+                    val current = settledScreen() ?: run {
+                        notify("Live Reply stopped: reopen the chat and start again.")
+                        return@launch
+                    }
                     if (current.target != target) {
                         notify("Live Reply stopped: conversation changed.")
                         break
@@ -98,7 +113,7 @@ internal class LiveReplyController(
                     // Captured only while a mode is active and the same conversation remains foreground.
                     val ocrText = withTimeoutOrNull(6_000) { ocr.read(current) }.orEmpty()
                     ensureActive()
-                    val afterOcr = screen.read()
+                    val afterOcr = settledScreen()
                     if (afterOcr == null || afterOcr.target != target || afterOcr.messageKey != key || !afterOcr.emptyEditor) {
                         working(false, false)
                         previousKey = null
@@ -134,7 +149,7 @@ internal class LiveReplyController(
                         continue
                     }
 
-                    val fresh = screen.read()
+                    val fresh = settledScreen()
                     if (fresh == null || fresh.target != target || fresh.messageKey != key || !fresh.emptyEditor ||
                         busy() || (mode == LiveReplyMode.AUTO && !LiveChatPolicy.canAuto(
                             target.packageName, fresh.strictChat, fresh.atBottom, fresh.lines.lastOrNull()
@@ -153,7 +168,7 @@ internal class LiveReplyController(
                         }
                     }
                     ensureActive()
-                    val beforeWrite = screen.read()
+                    val beforeWrite = settledScreen()
                     if (beforeWrite == null || beforeWrite.target != target || beforeWrite.messageKey != key ||
                         !beforeWrite.emptyEditor || !acquireInput()) {
                         working(false, false)
@@ -208,6 +223,8 @@ internal class LiveReplyController(
                 notify("Live Reply stopped because the chat no longer could be read safely.")
             } finally {
                 if (epoch == token) {
+                    windowCheck?.cancel()
+                    windowCheck = null
                     job = null
                     activeTarget = null
                     working(false, false)
@@ -220,15 +237,38 @@ internal class LiveReplyController(
     fun onWindowChanged(packageName: String?) {
         val target = activeTarget ?: return
         if (packageName == null || packageName == service.packageName) return
-        // Input-method/window transitions can also stop the explicit session. Fail closed.
-        if (packageName != target.packageName || runCatching { screen.read()?.target }.getOrNull() != target) {
-            stop()
-            notify("Live Reply stopped: foreground window changed.")
+        // An event's package can belong to a keyboard or a toast. Use the actual
+        // foreground chat instead. Never adopt a new chat, even within WhatsApp.
+        val snapshot = runCatching { screen.read() }.getOrNull()
+        if (snapshot != null) {
+            windowCheck?.cancel()
+            windowCheck = null
+            if (snapshot.target != target) {
+                stop()
+                notify("Live Reply stopped: conversation changed.")
+            }
+            return
+        }
+        if (windowCheck?.isActive == true) return
+        val token = epoch
+        windowCheck = scope.launch(Dispatchers.Main) {
+            val restored = try {
+                settledScreen()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) { null }
+            if (token == epoch && activeTarget == target && restored?.target != target) {
+                windowCheck = null
+                stop()
+                notify("Live Reply stopped: chat no longer visible.")
+            }
         }
     }
 
     fun stop() {
         epoch++
+        windowCheck?.cancel()
+        windowCheck = null
         job?.cancel()
         job = null
         activeTarget = null
