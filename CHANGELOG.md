@@ -1,6 +1,13 @@
 # Changelog — `feature/floating-agent`
 
-## Unreleased (post Build #8)
+## Unreleased (post Build #9)
+
+### Improved (from OnePlus 12R Build #9 physical-device Auto Reply log)
+- **Outgoing bubble classification**: Added `position >= 0.52 && rightGap < 0.24 && leftGap >= rightGap + 0.05` so multi-line outgoing bubbles with timestamp/read-tick padding (`pos=0.53, lGap=0.27, rGap=0.21`) are classified as `OUTGOING` instead of `UNKNOWN`.
+- **Resilient AUTO mode on transient AI failures**: Retry transient `CommandOutcome.Failure` / timeout up to 3 consecutive attempts with a 4s backoff instead of terminating the session on a single network/rate-limit blip. Still stops immediately on `Unavailable` (e.g. missing API key) and `Refusal`.
+- **Readable diagnostic labels**: Replaced R8-obfuscated `javaClass.simpleName` with explicit outcome labels (`Refusal`, `Unavailable`, `Failure`, `Timeout`) plus exact `replyRejectReason` (`SKIP`, `BLANK`, `TOO_LONG`, `AUTO_TOO_LONG`, `URL`, `CODE_FENCE`, `DIGITS_4_8`, `COMMAND_TRIGGER`).
+
+## Build #9 (`caefb85`) — CI passed & Device-verified (WhatsApp AUTO sent 5/5 confirmed replies)
 
 ### Fixed (verified from OnePlus 12R Build #8 diagnostic log)
 - **Root cause #1 — False non-empty composer (`empty=false(len=7,hint=false)`)**:

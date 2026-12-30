@@ -15,6 +15,8 @@ class LiveChatPolicyTest {
         assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(160, 1032, 0, 1080))
         // Short outgoing bubble shifted slightly left by timestamp + read ticks.
         assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(700, 820, 0, 1080))
+        // Multi-line WhatsApp outgoing bubble with right-side timestamp/ticks (pos=0.53, lGap=0.27, rGap=0.21).
+        assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(341, 999, 0, 1264))
     }
 
     @Test fun autoRequiresKnownChatAtBottomAndIncomingMessage() {
@@ -45,6 +47,10 @@ class LiveChatPolicyTest {
         assertTrue(LiveChatPolicy.validReply("হ্যাঁ, ঠিক আছে।", LiveReplyMode.AUTO))
         assertTrue(LiveChatPolicy.validReply("আমি পরে জানাব।", LiveReplyMode.DRAFT))
         assertFalse(LiveChatPolicy.validReply("x".repeat(401), LiveReplyMode.AUTO))
+        assertEquals("SKIP", LiveChatPolicy.replyRejectReason("SWIFTSLATE_SKIP", LiveReplyMode.AUTO))
+        assertEquals("URL", LiveChatPolicy.replyRejectReason("See https://example.org", LiveReplyMode.AUTO))
+        assertEquals("DIGITS_4_8", LiveChatPolicy.replyRejectReason("Code 123456", LiveReplyMode.AUTO))
+        assertNull(LiveChatPolicy.replyRejectReason("হ্যাঁ, ঠিক আছে।", LiveReplyMode.AUTO))
     }
 
     @Test fun transcriptKeepsChatContextAndOcrBounded() {

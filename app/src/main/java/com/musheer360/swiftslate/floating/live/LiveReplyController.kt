@@ -94,6 +94,7 @@ internal class LiveReplyController(
                 var previousKey: String? = null
                 var lastSent = 0L
                 var sentCount = 0
+                var consecutiveFailures = 0
                 // Unclassified drafts are one-shot to avoid replying to one's own text.
                 val oneShot = mode == LiveReplyMode.DRAFT && !first.strictChat
                 while (isActive && token == epoch && SystemClock.elapsedRealtime() < deadline) {
@@ -198,15 +199,43 @@ internal class LiveReplyController(
                     ensureActive()
                     val reply = (outcome as? CommandOutcome.Success)?.text?.trim().orEmpty()
                     if (outcome !is CommandOutcome.Success) {
-                        val kind = outcome?.javaClass?.simpleName ?: "Timeout"
-                        LiveReplyDiagnostics.warn("AI", "failed outcome=$kind ms=$aiMs")
+                        val kind = when (outcome) {
+                            is CommandOutcome.Refusal -> "Refusal"
+                            is CommandOutcome.Unavailable -> "Unavailable"
+                            is CommandOutcome.Failure -> "Failure"
+                            null -> "Timeout"
+                        }
+                        val transient = outcome == null || outcome is CommandOutcome.Failure
+                        val canRetry = mode == LiveReplyMode.AUTO && transient && consecutiveFailures < 2
+                        consecutiveFailures++
+                        val errHint = when (outcome) {
+                            is CommandOutcome.Failure -> outcome.message.take(60)
+                            is CommandOutcome.Unavailable -> outcome.message.take(60)
+                            else -> ""
+                        }
+                        LiveReplyDiagnostics.warn(
+                            "AI",
+                            "failed outcome=$kind ms=$aiMs retry=$canRetry failCount=$consecutiveFailures${if (errHint.isNotBlank()) " msg=$errHint" else ""}"
+                        )
                         working(false, false)
-                        notify("Live Reply could not generate an answer. Check your AI provider.")
+                        if (canRetry) {
+                            if (key.isNotBlank()) seen.remove(key)
+                            previousKey = null
+                            delay(4_000)
+                            continue
+                        }
+                        notify(
+                            if (outcome is CommandOutcome.Unavailable) outcome.message
+                            else "Live Reply could not generate an answer. Check your AI provider."
+                        )
                         break
                     }
-                    val policyOk = LiveChatPolicy.validReply(reply, mode)
+                    consecutiveFailures = 0
+                    val rejectReason = LiveChatPolicy.replyRejectReason(reply, mode)
+                    val policyOk = rejectReason == null
                     val safeOk = policyOk && safeOutput(reply)
-                    LiveReplyDiagnostics.info("AI", "outcome=Success len=${reply.length} ms=$aiMs policyOk=$policyOk safeOk=$safeOk")
+                    val finalReject = rejectReason ?: if (!safeOk) "COMMAND_TRIGGER" else "ok"
+                    LiveReplyDiagnostics.info("AI", "outcome=Success len=${reply.length} ms=$aiMs policy=$finalReject")
                     if (!policyOk || !safeOk) {
                         working(false, false)
                         if (mode == LiveReplyMode.DRAFT && (oneShot || key.isBlank())) {

@@ -9,6 +9,17 @@ Status legend:
 - **CI-tested**: verified by GitHub Actions (Preview APK, Unit Tests, Lint)
 - **Device-tested**: verified on physical OnePlus 12R
 
+## Build #9 Summary (Commit `caefb85`)
+- Preview APK: **Passed**
+- Unit Tests: **Passed**
+- Lint: **Passed**
+- Physical device test (OnePlus 12R, Android 16, WhatsApp): **SUCCESS** — Auto Reply completed the full pipeline (`OCR` → `CONTEXT` → `AI` → `WRITE` → `VERIFY` → `SEND` → `SEND_CONFIRM ok=true`) **5 times** with zero false sends and ~1.2s local OCR (`eng+ben+hin`).
+- Follow-up refinements queued for Build #10:
+  1. Classify multi-line WhatsApp outgoing bubble (`pos=0.53, lGap=0.27, rGap=0.21`) as `OUTGOING` instead of `UNKNOWN`.
+  2. Replace R8-obfuscated outcome class name (`oq`) with explicit `CommandOutcome` labels (`Refusal`, `Unavailable`, `Failure`, `Timeout`) and safe error snippet.
+  3. Retry transient AI `Failure`/`Timeout` up to 3 attempts with 4s backoff in `AUTO` mode instead of ending the session on a single blip.
+  4. Log exact policy reject reason (`SKIP`, `URL`, `DIGITS_4_8`, `CODE_FENCE`, `COMMAND_TRIGGER`, etc.).
+
 ## Build #8 Summary (Commit `16c2932`)
 - Preview APK: **Passed**
 - Unit Tests: **Passed**

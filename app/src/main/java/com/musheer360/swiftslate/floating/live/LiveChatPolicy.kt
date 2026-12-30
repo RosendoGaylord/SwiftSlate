@@ -116,6 +116,7 @@ internal object LiveChatPolicy {
             leftGap < 0.14 && rightGap > leftGap + 0.06 && position < 0.48 -> Direction.INCOMING
             position > 0.56 && rightGap < 0.22 -> Direction.OUTGOING
             rightGap < 0.14 && leftGap > rightGap + 0.06 && position > 0.52 -> Direction.OUTGOING
+            position >= 0.52 && rightGap < 0.24 && leftGap >= rightGap + 0.05 -> Direction.OUTGOING
             position > 0.62 && leftGap > 0.45 && rightGap < 0.30 -> Direction.OUTGOING
             else -> Direction.UNKNOWN
         }
@@ -148,14 +149,19 @@ internal object LiveChatPolicy {
         }
     }.takeLast(4200)
 
-    fun validReply(text: String, mode: LiveReplyMode): Boolean {
-        if (text.isBlank() || text.contains(SKIP, ignoreCase = true) || text.length > 700) return false
-        if (mode == LiveReplyMode.AUTO) {
-            if (text.length > 400 || text.contains("://") || text.contains("www.", true) ||
-                text.contains(96.toChar().toString().repeat(3)) || Regex("""\b\d{4,8}\b""").containsMatchIn(text)) return false
-        }
-        return true
+    fun replyRejectReason(text: String, mode: LiveReplyMode): String? = when {
+        text.isBlank() -> "BLANK"
+        text.contains(SKIP, ignoreCase = true) -> "SKIP"
+        text.length > 700 -> "TOO_LONG"
+        mode == LiveReplyMode.AUTO && text.length > 400 -> "AUTO_TOO_LONG"
+        mode == LiveReplyMode.AUTO && (text.contains("://") || text.contains("www.", true)) -> "URL"
+        mode == LiveReplyMode.AUTO && text.contains(96.toChar().toString().repeat(3)) -> "CODE_FENCE"
+        mode == LiveReplyMode.AUTO && Regex("""\b\d{4,8}\b""").containsMatchIn(text) -> "DIGITS_4_8"
+        else -> null
     }
+
+    fun validReply(text: String, mode: LiveReplyMode): Boolean =
+        replyRejectReason(text, mode) == null
 
     const val PROMPT = """
         Write only one natural, short reply from the user's perspective to the latest incoming chat message.
