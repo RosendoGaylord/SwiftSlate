@@ -9,6 +9,16 @@ Status legend:
 - **CI-tested**: verified by GitHub Actions (Preview APK, Unit Tests, Lint)
 - **Device-tested**: verified on physical OnePlus 12R
 
+## Build #8 Summary (Commit `16c2932`)
+- Preview APK: **Passed**
+- Unit Tests: **Passed**
+- Lint: **Passed**
+- Physical device test (OnePlus 12R, Android 16): Diagnostics pinpointed both exact blockers in WhatsApp:
+  1. `empty=false(len=7,hint=false)` — empty composer exposes `"Message"` with `isShowingHintText = false`.
+  2. `atBottom=false` — `ListView:list` reports `scroll=D:true,U:true,F:true,B:true` even at the latest message.
+  - Meanwhile `strict=true(ok)`, `last=INCOMING pos=0.08 lGap=0.07 rGap=0.90`, `nodes=42 trunc=false` all succeeded cleanly.
+- Both root causes are now fixed generically in `LiveChatPolicy.kt` + `LiveChatScreen.kt` (awaiting Build #9 CI & physical retest).
+
 ## Build #7 Summary
 - Preview APK: **Passed** (`SwiftSlate-preview-pr1`)
 - Unit Tests: **Passed**

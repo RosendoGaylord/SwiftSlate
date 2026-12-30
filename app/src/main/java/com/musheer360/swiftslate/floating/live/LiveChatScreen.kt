@@ -15,12 +15,19 @@ internal data class ChatScreenMeta(
     val editorIdName: String = "",
     val editorTextLen: Int = 0,
     val editorHint: Boolean = false,
+    val editorHintTextLen: Int = 0,
+    val editorHintMatches: Boolean = false,
+    val hasEnabledSend: Boolean = false,
     val listIdName: String = "",
     val listClass: String = "",
     val hasScrollDown: Boolean = false,
     val hasScrollUp: Boolean = false,
     val hasScrollFwd: Boolean = false,
     val hasScrollBack: Boolean = false,
+    val hasScrollToBottomBtn: Boolean = false,
+    val rowCount: Int = -1,
+    val lastRowIndex: Int = -1,
+    val lastMsgGapDp: Int = -1,
     val visibleTextCount: Int = 0,
     val messageNodeCount: Int = 0,
     val lastDirDetail: String = ""
@@ -65,10 +72,13 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
     }
 
     private data class Item(
-        val id: String, val hash: Int, val text: String, val bounds: Rect, val editable: Boolean,
-        val focused: Boolean, val password: Boolean, val hint: Boolean, val visible: Boolean,
-        val klass: String, val scrollDown: Boolean, val scrollUp: Boolean,
-        val scrollForward: Boolean, val scrollBackward: Boolean, val enabled: Boolean
+        val id: String, val hash: Int, val text: String, val hintText: String,
+        val contentDesc: String, val bounds: Rect, val editable: Boolean,
+        val clickable: Boolean, val focused: Boolean, val password: Boolean,
+        val hint: Boolean, val visible: Boolean, val klass: String,
+        val scrollDown: Boolean, val scrollUp: Boolean,
+        val scrollForward: Boolean, val scrollBackward: Boolean,
+        val enabled: Boolean, val rowCount: Int, val rowIndex: Int
     )
 
     private fun recycle(node: AccessibilityNodeInfo) {
@@ -86,12 +96,18 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
             visited++
             val bounds = Rect().also(n::getBoundsInScreen)
             val actions = n.actionList
+            val hintText = if (Build.VERSION.SDK_INT >= 26) n.hintText?.toString().orEmpty() else ""
+            val rowCount = n.collectionInfo?.rowCount ?: -1
+            val rowIndex = n.collectionItemInfo?.rowIndex ?: -1
             out += Item(
                 id = n.viewIdResourceName.orEmpty(),
                 hash = n.hashCode(),
                 text = n.text?.toString().orEmpty().take(1200),
+                hintText = hintText.take(120),
+                contentDesc = n.contentDescription?.toString().orEmpty().take(120),
                 bounds = bounds,
                 editable = n.isEditable,
+                clickable = n.isClickable,
                 focused = n.isFocused,
                 password = n.isPassword,
                 hint = n.isShowingHintText,
@@ -101,7 +117,9 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 scrollUp = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id },
                 scrollForward = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD.id },
                 scrollBackward = actions.any { it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD.id },
-                enabled = n.isEnabled
+                enabled = n.isEnabled,
+                rowCount = rowCount,
+                rowIndex = rowIndex
             )
             for (i in 0 until n.childCount) {
                 if (visited >= MAX_NODES) { truncated = true; break }
@@ -111,6 +129,63 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
         }
         visit(root, 0)
         return out.filter { it.visible && !it.bounds.isEmpty } to (visited to truncated)
+    }
+
+    private fun isSendControl(
+        pkg: String,
+        id: String,
+        contentDesc: String,
+        text: String,
+        bounds: Rect,
+        composer: Rect,
+        yPad: Int
+    ): Boolean {
+        if (bounds.isEmpty ||
+            bounds.centerY() !in (composer.top - yPad)..(composer.bottom + yPad) ||
+            bounds.centerX() in composer.left..composer.right) return false
+        if (pkg in LiveChatPolicy.whatsApp) return id == pkg + ":id/send"
+        val caption = contentDesc.takeIf { it.isNotBlank() } ?: text
+        return LiveChatPolicy.isSend(id, caption)
+    }
+
+    private fun hasEnabledSendNear(
+        all: List<Item>,
+        pkg: String,
+        composer: Rect,
+        yPad: Int
+    ): Boolean = all.any {
+        it.clickable && it.enabled && !it.editable &&
+            isSendControl(pkg, it.id, it.contentDesc, it.text, it.bounds, composer, yPad)
+    }
+
+    private fun hasEnabledSendInTree(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+        windowId: Int,
+        composer: Rect,
+        yPad: Int
+    ): Boolean {
+        var count = 0
+        fun visit(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (++count > MAX_NODES || depth > MAX_DEPTH) return false
+            for (i in node.childCount - 1 downTo 0) {
+                if (count >= MAX_NODES) return false
+                val child = node.getChild(i) ?: continue
+                try {
+                    if (child.isVisibleToUser && child.isClickable && child.isEnabled && !child.isEditable &&
+                        child.packageName?.toString() == pkg && child.windowId == windowId) {
+                        val b = Rect().also(child::getBoundsInScreen)
+                        val id = child.viewIdResourceName.orEmpty()
+                        val desc = child.contentDescription?.toString().orEmpty()
+                        val txt = child.text?.toString().orEmpty()
+                        if (isSendControl(pkg, id, desc, txt, b, composer, yPad)) return true
+                    }
+                    if (visit(child, depth + 1)) return true
+                } finally { recycle(child) }
+            }
+            return false
+        }
+        return visit(root, 0)
     }
 
     fun read(): ChatScreen? {
@@ -155,6 +230,7 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 return null
             }
             val density = service.resources.displayMetrics.density
+            val yPad = (16f * density).toInt()
             val strictHeader = all.filter {
                 !it.editable && it.text.isNotBlank() &&
                     it.bounds.bottom <= rootBounds.top + 180 * density &&
@@ -213,6 +289,39 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
             } else {
                 visibleText.filter { it.text.length >= 2 }.takeLast(16).map { ChatLine(it.text, Direction.UNKNOWN) }
             }
+            val hasScrollToBottomBtn = all.any {
+                it.clickable && it.enabled && !it.editable &&
+                    it.bounds.centerY() in (chatArea.top + chatArea.height() / 2)..(editor.bounds.top + yPad) &&
+                    LiveChatPolicy.isScrollToBottomControl(it.id, it.contentDesc.ifBlank { it.text })
+            }
+            val lastRowIndex = if (list == null) -1 else {
+                all.filter {
+                    it.rowIndex >= 0 &&
+                        it.bounds.centerY() in chatArea.top..chatArea.bottom &&
+                        it.bounds.centerX() in chatArea.left..chatArea.right
+                }.maxOfOrNull { it.rowIndex } ?: -1
+            }
+            val lastMsgGapPx = lastMessageNode?.let { chatArea.bottom - it.bounds.bottom } ?: -1
+            val maxBottomGapPx = (140f * density).toInt()
+            val atBottom = LiveChatPolicy.isAtBottom(
+                hasList = list != null,
+                hasScrollDown = list?.scrollDown == true,
+                hasScrollUp = list?.scrollUp == true,
+                hasScrollForward = list?.scrollForward == true,
+                hasScrollBackward = list?.scrollBackward == true,
+                hasScrollToBottomControl = hasScrollToBottomBtn,
+                rowCount = list?.rowCount ?: -1,
+                lastVisibleRowIndex = lastRowIndex,
+                lastMessageBottomGapPx = lastMsgGapPx,
+                maxBottomGapPx = maxBottomGapPx
+            )
+            val hasEnabledSend = hasEnabledSendNear(all, pkg, editor.bounds, yPad)
+            val emptyEditor = LiveChatPolicy.isEmptyEditorText(
+                text = editor.text,
+                isShowingHint = editor.hint,
+                hintText = editor.hintText,
+                hasEnabledSend = hasEnabledSend
+            )
             val strictReason = when {
                 strictHeader == null -> "noStrictHeader"
                 list == null -> "noList"
@@ -221,11 +330,6 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 messageNodes.isEmpty() -> "noMessageNodes"
                 else -> "ok"
             }
-            val atBottom = when {
-                list == null -> false
-                list.scrollDown || list.scrollUp -> !list.scrollDown
-                else -> !list.scrollForward
-            }
             val meta = ChatScreenMeta(
                 nodeCount = nodeCount,
                 truncated = truncated,
@@ -233,12 +337,19 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 editorIdName = editor.id.substringAfterLast('/'),
                 editorTextLen = editor.text.length,
                 editorHint = editor.hint,
+                editorHintTextLen = editor.hintText.length,
+                editorHintMatches = editor.hintText.isNotBlank() && editor.text == editor.hintText,
+                hasEnabledSend = hasEnabledSend,
                 listIdName = list?.id?.substringAfterLast('/').orEmpty(),
                 listClass = list?.klass?.substringAfterLast('.').orEmpty(),
                 hasScrollDown = list?.scrollDown == true,
                 hasScrollUp = list?.scrollUp == true,
                 hasScrollFwd = list?.scrollForward == true,
                 hasScrollBack = list?.scrollBackward == true,
+                hasScrollToBottomBtn = hasScrollToBottomBtn,
+                rowCount = list?.rowCount ?: -1,
+                lastRowIndex = lastRowIndex,
+                lastMsgGapDp = if (lastMsgGapPx >= 0) (lastMsgGapPx / density).toInt() else -1,
                 visibleTextCount = visibleText.size,
                 messageNodeCount = messageNodes.size,
                 lastDirDetail = lastDirDetail
@@ -248,7 +359,7 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 rootBounds,
                 chatArea,
                 lines,
-                editor.text.isBlank() || editor.hint,
+                emptyEditor,
                 strictReason == "ok",
                 atBottom,
                 Rect(editor.bounds),
@@ -280,7 +391,11 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
         return search(root, 0)
     }
 
-    private fun <T> withEditor(target: ChatTarget, op: String, block: (AccessibilityNodeInfo) -> T): T? {
+    private fun <T> withEditor(
+        target: ChatTarget,
+        op: String,
+        block: (AccessibilityNodeInfo, AccessibilityNodeInfo) -> T
+    ): T? {
         val root = service.rootInActiveWindow ?: run {
             LiveReplyDiagnostics.warn("EDITOR", "$op failed reason=rootNull")
             return null
@@ -302,11 +417,11 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 val editor = found.singleOrNull {
                     it.hashCode() == target.editorId && it.isEditable && !it.isPassword && it.isVisibleToUser && it.isEnabled
                 }
-                if (editor != null) return block(editor)
+                if (editor != null) return block(root, editor)
                 val fallback = findByHash(root, target.editorId)
                 if (fallback != null) {
                     try {
-                        return block(fallback)
+                        return block(root, fallback)
                     } finally {
                         if (fallback !== root) recycle(fallback)
                     }
@@ -320,32 +435,48 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
         } finally { recycle(root) }
     }
 
-    fun writeEmpty(target: ChatTarget, text: String): Boolean = withEditor(target, "writeEmpty") { editor ->
+    fun writeEmpty(target: ChatTarget, text: String): Boolean = withEditor(target, "writeEmpty") { root, editor ->
         if (!editor.refresh()) {
             LiveReplyDiagnostics.warn("WRITE", "failed reason=refreshFalse")
             false
-        } else if (!editor.text.isNullOrBlank() && !editor.isShowingHintText) {
-            LiveReplyDiagnostics.warn("WRITE", "failed reason=editorNotEmpty len=${editor.text?.length ?: 0}")
-            false
         } else {
-            val ok = editor.performAction(
-                AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-                }
+            val composerBounds = Rect().also(editor::getBoundsInScreen)
+            val yPad = (16f * service.resources.displayMetrics.density).toInt()
+            val hasSend = hasEnabledSendInTree(root, target.packageName, target.windowId, composerBounds, yPad)
+            val hintText = if (Build.VERSION.SDK_INT >= 26) editor.hintText?.toString().orEmpty() else ""
+            val currentText = editor.text?.toString().orEmpty()
+            val isEmpty = LiveChatPolicy.isEmptyEditorText(
+                text = currentText,
+                isShowingHint = editor.isShowingHintText,
+                hintText = hintText,
+                hasEnabledSend = hasSend
             )
-            LiveReplyDiagnostics.info("WRITE", "performSetText=$ok len=${text.length}")
-            ok
+            if (!isEmpty) {
+                LiveReplyDiagnostics.warn(
+                    "WRITE",
+                    "failed reason=editorNotEmpty len=${currentText.length} hint=${editor.isShowingHintText} hasSend=$hasSend"
+                )
+                false
+            } else {
+                val ok = editor.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                    }
+                )
+                LiveReplyDiagnostics.info("WRITE", "performSetText=$ok len=${text.length}")
+                ok
+            }
         }
     } ?: false
 
     fun editorMatches(target: ChatTarget, text: String): Boolean =
-        withEditor(target, "editorMatches") {
-            val refreshed = it.refresh()
-            val matches = refreshed && it.text?.toString() == text
+        withEditor(target, "editorMatches") { _, editor ->
+            val refreshed = editor.refresh()
+            val matches = refreshed && editor.text?.toString() == text
             if (!matches) {
                 LiveReplyDiagnostics.warn(
                     "VERIFY",
-                    "mismatch refreshed=$refreshed actualLen=${it.text?.length ?: -1} expectedLen=${text.length}"
+                    "mismatch refreshed=$refreshed actualLen=${editor.text?.length ?: -1} expectedLen=${text.length}"
                 )
             }
             matches
@@ -387,14 +518,15 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 if (!node.isVisibleToUser || !node.isClickable || !node.isEnabled || node.isEditable ||
                     node.packageName?.toString() != target.packageName || node.windowId != target.windowId) return false
                 val bounds = Rect().also(node::getBoundsInScreen)
-                if (bounds.isEmpty ||
-                    bounds.centerY() !in (fresh.composer.top - yPad)..(fresh.composer.bottom + yPad) ||
-                    bounds.centerX() in fresh.composer.left..fresh.composer.right) return false
-                val id = node.viewIdResourceName.orEmpty()
-                if (target.packageName in LiveChatPolicy.whatsApp) return id == target.packageName + ":id/send"
-                val caption = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
-                    ?: node.text?.toString().orEmpty()
-                return LiveChatPolicy.isSend(id, caption)
+                return isSendControl(
+                    pkg = target.packageName,
+                    id = node.viewIdResourceName.orEmpty(),
+                    contentDesc = node.contentDescription?.toString().orEmpty(),
+                    text = node.text?.toString().orEmpty(),
+                    bounds = bounds,
+                    composer = fresh.composer,
+                    yPad = yPad
+                )
             }
             fun visit(node: AccessibilityNodeInfo, depth: Int) {
                 if (count >= MAX_NODES) { capped = true; return }

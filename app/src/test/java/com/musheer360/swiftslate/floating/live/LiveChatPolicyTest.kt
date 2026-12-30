@@ -56,4 +56,54 @@ class LiveChatPolicyTest {
         assertTrue(transcript.contains("খুব ভালো"))
         assertTrue(LiveChatPolicy.transcript(List(30) { ChatLine("x".repeat(500), Direction.UNKNOWN) }, "y".repeat(3000)).length <= 4200)
     }
+
+    @Test fun emptyEditorDetectsPlaceholderOnlyWithoutSendButton() {
+        assertTrue(LiveChatPolicy.isEmptyEditorText("", false, "", false))
+        assertTrue(LiveChatPolicy.isEmptyEditorText("Message", true, "", false))
+        assertTrue(LiveChatPolicy.isEmptyEditorText("Message", false, "Message", false))
+        assertTrue(LiveChatPolicy.isEmptyEditorText("Message", false, "", false))
+        assertTrue(LiveChatPolicy.isEmptyEditorText("Type a message", false, "", false))
+        // User literally typed "Message" -> Send button is enabled -> NOT empty.
+        assertFalse(LiveChatPolicy.isEmptyEditorText("Message", false, "", true))
+        assertFalse(LiveChatPolicy.isEmptyEditorText("Hello", false, "", false))
+    }
+
+    @Test fun atBottomHandlesStaticScrollActionsSafely() {
+        // WhatsApp ListView reports all 4 scroll actions even at the very bottom.
+        assertTrue(
+            LiveChatPolicy.isAtBottom(
+                hasList = true, hasScrollDown = true, hasScrollUp = true,
+                hasScrollForward = true, hasScrollBackward = true,
+                hasScrollToBottomControl = false, rowCount = -1, lastVisibleRowIndex = -1,
+                lastMessageBottomGapPx = 40, maxBottomGapPx = 350
+            )
+        )
+        // Explicit scroll-to-bottom button always means NOT at bottom.
+        assertFalse(
+            LiveChatPolicy.isAtBottom(
+                hasList = true, hasScrollDown = true, hasScrollUp = true,
+                hasScrollForward = true, hasScrollBackward = true,
+                hasScrollToBottomControl = true, rowCount = -1, lastVisibleRowIndex = -1,
+                lastMessageBottomGapPx = 40, maxBottomGapPx = 350
+            )
+        )
+        // Row index below total count means scrolled up.
+        assertFalse(
+            LiveChatPolicy.isAtBottom(
+                hasList = true, hasScrollDown = true, hasScrollUp = true,
+                hasScrollForward = true, hasScrollBackward = true,
+                hasScrollToBottomControl = false, rowCount = 40, lastVisibleRowIndex = 20,
+                lastMessageBottomGapPx = 40, maxBottomGapPx = 350
+            )
+        )
+        // No list means never at bottom.
+        assertFalse(
+            LiveChatPolicy.isAtBottom(
+                hasList = false, hasScrollDown = false, hasScrollUp = false,
+                hasScrollForward = false, hasScrollBackward = false,
+                hasScrollToBottomControl = false, rowCount = -1, lastVisibleRowIndex = -1,
+                lastMessageBottomGapPx = 0, maxBottomGapPx = 350
+            )
+        )
+    }
 }

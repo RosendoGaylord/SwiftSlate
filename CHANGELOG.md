@@ -1,6 +1,19 @@
 # Changelog — `feature/floating-agent`
 
-## Unreleased (post Build #7)
+## Unreleased (post Build #8)
+
+### Fixed (verified from OnePlus 12R Build #8 diagnostic log)
+- **Root cause #1 — False non-empty composer (`empty=false(len=7,hint=false)`)**:
+  - On WhatsApp/Android 16, an empty composer exposes the placeholder `"Message"` as `node.text` with `isShowingHintText = false`. Previously this caused AUTO mode to idle forever in Build #7 and refuse to start in Build #8 (and would also have broken send confirmation).
+  - Added generic `LiveChatPolicy.isEmptyEditorText(...)` checking `isBlank()`, `isShowingHintText`, `hintText == text` (API 26+), and known localized composer placeholders **only when no enabled Send control exists** beside the composer (so a user literally typing `"Message"` is never overwritten).
+  - Applied the same check inside `writeEmpty()` right before `ACTION_SET_TEXT`.
+- **Root cause #2 — Static scroll flags (`scroll=D:true,U:true,F:true,B:true` at bottom)**:
+  - WhatsApp's `ListView:list` keeps all four scroll actions enabled even when already at the latest message, causing `atBottom=false`.
+  - Added generic `LiveChatPolicy.isAtBottom(...)` combining explicit scroll-to-bottom controls, `collectionInfo.rowCount` / `collectionItemInfo.rowIndex`, directional scroll actions, and bottom viewport gap for static-action lists.
+- **Diagnostics**: Added `hLen`, `hMatch`, `send`, `btn`, `row/rowCount`, and `gapDp` metadata fields to the `START` snapshot log.
+- **Unit tests**: Added tests for placeholder-vs-draft detection and static-scroll-action `atBottom` checks.
+
+## Build #8 (`16c2932`) — CI passed (Preview APK, Unit Tests, Lint)
 
 ### Fixed
 - **Lint (`RememberReturnType`)**: Replaced `remember(ctx) { PetPacks.init(ctx); PetStore.init(ctx); Unit }` with `LaunchedEffect(ctx)` in `PetsDialog.kt`.
