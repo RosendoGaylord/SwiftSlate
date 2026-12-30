@@ -79,7 +79,7 @@ internal class FloatingAgentOverlay(
     private var session: Session? = null
     private var receiverRegistered = false
     private var menu: LinearLayout? = null
-    private var liveMode by mutableStateOf<LiveReplyMode?>(null)
+    private var activeLiveMode by mutableStateOf<LiveReplyMode?>(null)
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) hide()
@@ -195,7 +195,7 @@ internal class FloatingAgentOverlay(
                             top = -frame[1] - size.height / 2f
                         ) { drawPet(sim, art) }
                     }
-                    liveMode?.let { mode ->
+                    activeLiveMode?.let { mode ->
                         Text(
                             text = if (mode == LiveReplyMode.AUTO) "AUTO" else "DRAFT",
                             modifier = Modifier.align(Alignment.BottomCenter)
@@ -376,8 +376,8 @@ internal class FloatingAgentOverlay(
             ))
         }
         label("Live Chat & Reply", 18f)
-        if (liveMode != null) {
-            label(if (liveMode == LiveReplyMode.AUTO) "Auto send is active for this chat." else "Draft reply is active.", 13f)
+        if (activeLiveMode != null) {
+            label(if (activeLiveMode == LiveReplyMode.AUTO) "Auto send is active for this chat." else "Draft reply is active.", 13f)
             button("Stop Live Reply") {
                 closeMenu()
                 onStopLive()
@@ -427,7 +427,7 @@ internal class FloatingAgentOverlay(
     }
 
     fun setLiveMode(mode: LiveReplyMode?) {
-        liveMode = mode
+        activeLiveMode = mode
         if (mode == null) closeMenu()
     }
 
