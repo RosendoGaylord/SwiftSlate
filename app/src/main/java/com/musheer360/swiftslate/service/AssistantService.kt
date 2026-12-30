@@ -624,26 +624,46 @@ class AssistantService : AccessibilityService() {
                     if (!source.refresh() || source.text?.toString() != original || !source.isEditable) {
                         return@withContext
                     }
+                    // The local command is already verified. A composer may swap its node,
+                    // expose a placeholder or return false even after clearing the text.
+                    // Never make the robot depend on that editor-specific acknowledgement.
+                    val originWindow = source.windowId
+                    val originPackage = source.packageName?.toString()
+                    val originView = source.viewIdResourceName
+                    val toggled = floatingAgent.toggle()
                     val args = Bundle().apply {
                         putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, preceding)
                     }
-                    if (!source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
-                        performHapticFeedback(HapticKind.REJECT)
-                        showToast(getString(R.string.toast_replace_failed))
-                        return@withContext
-                    }
-                    delay(100)
-                    if (!source.refresh() || (source.text?.toString().orEmpty() != preceding &&
-                        !(preceding.isEmpty() && source.isShowingHintText))) {
-                        performHapticFeedback(HapticKind.REJECT)
-                        showToast(getString(R.string.toast_replace_failed))
-                        return@withContext
-                    }
-                    if (floatingAgent.toggle()) {
-                        performHapticFeedback(HapticKind.CONFIRM)
-                    } else {
-                        performHapticFeedback(HapticKind.REJECT)
+                    val accepted = runCatching {
+                        source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    }.getOrDefault(false)
+                    performHapticFeedback(if (toggled) HapticKind.CONFIRM else HapticKind.REJECT)
+                    if (!toggled) {
                         showToast(getString(R.string.floating_agent_unavailable))
+                        return@withContext
+                    }
+
+                    // Read only after the single write. Never replay a write over newer typing.
+                    fun triggerRemains(): Boolean? {
+                        fun inspect(node: AccessibilityNodeInfo): Boolean? {
+                            if (node.windowId != originWindow || node.packageName?.toString() != originPackage ||
+                                !node.isEditable || node.isPassword ||
+                                (originView != null && node.viewIdResourceName != originView)) return null
+                            return !node.isShowingHintText && node.text?.toString() == original
+                        }
+                        if (runCatching { source.refresh() }.getOrDefault(false)) return inspect(source)
+                        val fresh = findFocusedEditableSource() ?: return null
+                        return try { inspect(fresh) } finally {
+                            if (fresh !== source) fresh.safeRecycle()
+                        }
+                    }
+                    delay(120)
+                    if (triggerRemains() != false) {
+                        delay(350)
+                        val remaining = triggerRemains()
+                        if (remaining == true || (remaining == null && !accepted)) {
+                            showToast("Check the message field and remove the robot command before sending.")
+                        }
                     }
                 }
             } catch (e: CancellationException) {
