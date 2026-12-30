@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.musheer360.swiftslate.api.GeminiClient
 import com.musheer360.swiftslate.api.OpenAICompatibleClient
+import com.musheer360.swiftslate.floating.FloatingAgentOverlay
+import com.musheer360.swiftslate.floating.live.LiveReplyController
 import com.musheer360.swiftslate.manager.CommandManager
 import com.musheer360.swiftslate.manager.KeyManager
 import com.musheer360.swiftslate.manager.StatsManager
@@ -49,6 +52,33 @@ class AssistantService : AccessibilityService() {
     private lateinit var keyManager: KeyManager
     private lateinit var commandManager: CommandManager
     private lateinit var statsManager: StatsManager
+    private val floatingAgent: FloatingAgentOverlay by lazy {
+        FloatingAgentOverlay(
+            this,
+            onModeSelected = { mode ->
+                if (::keyManager.isInitialized && ::commandManager.isInitialized) liveReply.start(mode)
+                else overlayToast.show(getString(R.string.floating_agent_unavailable))
+            },
+            onStopLive = { if (liveReplyDelegate.isInitialized()) liveReply.stop() }
+        )
+    }
+    private val liveReplyDelegate: Lazy<LiveReplyController> = lazy {
+        LiveReplyController(
+            service = this,
+            scope = serviceScope,
+            generate = { prompt, text ->
+                runTextCommand(applicationContext, keyManager, client, openAIClient, prompt, text)
+            },
+            busy = { isProcessing.get() },
+            acquireInput = { isProcessing.compareAndSet(false, true) },
+            releaseInput = { isProcessing.set(false) },
+            safeOutput = { text -> commandManager.findCommand(text) == null },
+            showMode = { floatingAgent.setLiveMode(it) },
+            working = { working, success -> floatingAgent.setWorking(working, success) },
+            notify = { message -> overlayToast.show(message) }
+        )
+    }
+    private val liveReply: LiveReplyController by liveReplyDelegate
     private val client = GeminiClient()
     private val openAIClient = OpenAICompatibleClient()
     private val serviceJob = SupervisorJob()
@@ -117,8 +147,16 @@ class AssistantService : AccessibilityService() {
         val SPINNER_FRAMES = arrayOf("◐", "◓", "◑", "◒")
     }
 
+    private val petListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            "profile" -> floatingAgent.onConfigurationChanged()
+            "toggle" -> floatingAgent.toggle()
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        getSharedPreferences("floating_pets",0).registerOnSharedPreferenceChangeListener(petListener)
         try {
             keyManager = (applicationContext as SwiftSlateApp).keyManager
             commandManager = CommandManager(applicationContext)
@@ -146,6 +184,7 @@ class AssistantService : AccessibilityService() {
         val runnable = Runnable {
             if (isProcessing.get()) {
                 currentJob?.cancel()
+                floatingAgent.setWorking(false)
                 isProcessing.set(false)
             }
         }
@@ -174,6 +213,10 @@ class AssistantService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && liveReplyDelegate.isInitialized()) {
+                liveReply.onWindowChanged(event.packageName?.toString())
+            }
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) floatingAgent.checkForeground()
             handleAccessibilityEvent(event)
         } catch (e: Exception) {
             // AccessibilityNodeInfo methods throw IllegalStateException when the underlying
@@ -258,6 +301,18 @@ class AssistantService : AccessibilityService() {
 
         val precedingText = text.substring(0, text.length - command.trigger.length)
         val cleanText = precedingText.trim()
+
+        if (command.isBuiltIn && command.trigger.drop(1) == "agent") {
+            if (!isProcessing.compareAndSet(false, true)) {
+                source.safeRecycle()
+                return
+            }
+            startWatchdog()
+            cancelPendingProcessingReset()
+            currentJob?.cancel()
+            handleFloatingAgent(source, text, precedingText)
+            return
+        }
 
         if (command.trigger.endsWith("undo") && command.isBuiltIn) {
             if (!isProcessing.compareAndSet(false, true)) {
@@ -473,7 +528,9 @@ class AssistantService : AccessibilityService() {
             val thisJob = coroutineContext[Job]
             val originalText = text
             var spinnerJob: Job? = null
+            var agentSucceeded = false
             try {
+                withContext(Dispatchers.Main) { floatingAgent.setWorking(true) }
                 val outcome = withTimeout(90_000) {
                     runTextCommand(
                         applicationContext, keyManager, client, openAIClient,
@@ -501,6 +558,7 @@ class AssistantService : AccessibilityService() {
                             lastUndoSourceId = sourceId(source)
                             performHapticFeedback(HapticKind.CONFIRM)
                             statsManager.recordUsage(command.trigger)
+                            agentSucceeded = true
                         }
                     }
                     is CommandOutcome.Refusal -> {
@@ -554,10 +612,80 @@ class AssistantService : AccessibilityService() {
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
                     if (currentJob === thisJob) {
+                        floatingAgent.setWorking(false, agentSucceeded)
                         cancelWatchdog()
                         scheduleProcessingReset()
                     }
                     spinnerJob?.cancel()
+                    recycleIfUnowned(source)
+                }
+            }
+        }
+    }
+
+    /** The local overlay trigger never sends text to an AI provider or changes the clipboard. */
+    private fun handleFloatingAgent(source: AccessibilityNodeInfo, original: String, preceding: String) {
+        currentJob = serviceScope.launch {
+            val thisJob = coroutineContext[Job]
+            try {
+                withContext(Dispatchers.Main) {
+                    // Don't overwrite a user who has already typed more or switched editors.
+                    if (!source.refresh() || source.text?.toString() != original || !source.isEditable) {
+                        return@withContext
+                    }
+                    // The local command is already verified. A composer may swap its node,
+                    // expose a placeholder or return false even after clearing the text.
+                    // Never make the robot depend on that editor-specific acknowledgement.
+                    val originWindow = source.windowId
+                    val originPackage = source.packageName?.toString()
+                    val originView = source.viewIdResourceName
+                    val toggled = floatingAgent.toggle()
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, preceding)
+                    }
+                    val accepted = runCatching {
+                        source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                    }.getOrDefault(false)
+                    performHapticFeedback(if (toggled) HapticKind.CONFIRM else HapticKind.REJECT)
+                    if (!toggled) {
+                        showToast(getString(R.string.floating_agent_unavailable))
+                        return@withContext
+                    }
+
+                    // Read only after the single write. Never replay a write over newer typing.
+                    fun triggerRemains(): Boolean? {
+                        fun inspect(node: AccessibilityNodeInfo): Boolean? {
+                            if (node.windowId != originWindow || node.packageName?.toString() != originPackage ||
+                                !node.isEditable || node.isPassword ||
+                                (originView != null && node.viewIdResourceName != originView)) return null
+                            return !node.isShowingHintText && node.text?.toString() == original
+                        }
+                        if (runCatching { source.refresh() }.getOrDefault(false)) return inspect(source)
+                        val fresh = findFocusedEditableSource() ?: return null
+                        return try { inspect(fresh) } finally {
+                            if (fresh !== source) fresh.safeRecycle()
+                        }
+                    }
+                    delay(120)
+                    if (triggerRemains() != false) {
+                        delay(350)
+                        val remaining = triggerRemains()
+                        if (remaining == true || (remaining == null && !accepted)) {
+                            showToast("Check the message field and remove the robot command before sending.")
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Floating robot trigger failed", e)
+                showToast(getString(R.string.floating_agent_unavailable))
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (currentJob === thisJob) {
+                        cancelWatchdog()
+                        scheduleProcessingReset()
+                    }
                     recycleIfUnowned(source)
                 }
             }
@@ -1025,7 +1153,13 @@ class AssistantService : AccessibilityService() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        floatingAgent.onConfigurationChanged()
+    }
+
     override fun onInterrupt() {
+        floatingAgent.hide()
         flushPendingClipRestore()
         isProcessing.set(false)
         currentJob?.cancel()
@@ -1039,6 +1173,8 @@ class AssistantService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("floating_pets",0).unregisterOnSharedPreferenceChangeListener(petListener)
+        floatingAgent.hide()
         super.onDestroy()
         flushPendingClipRestore()
         isProcessing.set(false)

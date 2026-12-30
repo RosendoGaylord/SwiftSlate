@@ -48,22 +48,39 @@ enum class Tab(@param:StringRes val titleRes: Int, val icon: ImageVector) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var openPetsTrigger by mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra("open_pets", false) == true) {
+            openPetsTrigger++
+            intent.removeExtra("open_pets")
+        }
         setContent {
             SwiftSlateTheme {
-                SwiftSlateMainScreen()
+                SwiftSlateMainScreen(openPetsTrigger = openPetsTrigger)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("open_pets", false)) {
+            openPetsTrigger++
+            intent.removeExtra("open_pets")
         }
     }
 }
 
 @Composable
-fun SwiftSlateMainScreen(vm: SwiftSlateViewModel = viewModel()) {
+fun SwiftSlateMainScreen(vm: SwiftSlateViewModel = viewModel(), openPetsTrigger: Int = 0) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var selectedTab by rememberSaveable { mutableStateOf(Tab.Dashboard) }
+    LaunchedEffect(openPetsTrigger) {
+        if (openPetsTrigger > 0) selectedTab = Tab.Settings
+    }
 
     // Request notification permission on first launch (Android 13+)
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -128,7 +145,7 @@ fun SwiftSlateMainScreen(vm: SwiftSlateViewModel = viewModel()) {
                         Tab.Dashboard -> DashboardScreen(vm.keyManager, vm.commandManager, vm.statsManager)
                         Tab.Keys -> KeysScreen(vm.keyManager, vm.prefs)
                         Tab.Commands -> CommandsScreen(vm.commandManager)
-                        Tab.Settings -> SettingsScreen(vm.commandManager, vm.prefs, vm.keyManager)
+                        Tab.Settings -> SettingsScreen(vm.commandManager, vm.prefs, vm.keyManager, openPetsTrigger)
                     }
                 }
             }

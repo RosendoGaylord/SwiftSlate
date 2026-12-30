@@ -49,7 +49,12 @@ import com.musheer360.swiftslate.ui.components.SlateTextField
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(commandManager: CommandManager, prefs: SharedPreferences, keyManager: KeyManager) {
+fun SettingsScreen(
+    commandManager: CommandManager,
+    prefs: SharedPreferences,
+    keyManager: KeyManager,
+    openPetsTrigger: Int = 0
+) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val uriHandler = LocalUriHandler.current
@@ -307,7 +312,15 @@ fun SettingsScreen(commandManager: CommandManager, prefs: SharedPreferences, key
             .graphicsLayer { }
             .padding(horizontal = rhythm.screenPaddingH, vertical = rhythm.screenPaddingV)
     ) {
-        ScreenTitle(stringResource(R.string.settings_title))
+        var petsOpen by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(openPetsTrigger) {
+            if (openPetsTrigger > 0) petsOpen = true
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { ScreenTitle(stringResource(R.string.settings_title)) }
+            FilledTonalButton(onClick = { petsOpen = true }) { Text("Pets") }
+        }
+        if (petsOpen) PetsDialog(keyManager) { petsOpen = false }
 
         // Card 1: Provider + Model
         SlateCard {
