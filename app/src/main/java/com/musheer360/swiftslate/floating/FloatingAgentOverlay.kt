@@ -54,7 +54,10 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.musheer360.swiftslate.floating.engine.BeepArt
+import com.musheer360.swiftslate.floating.engine.PetArt
+import com.musheer360.swiftslate.floating.engine.PetLines
+import com.musheer360.swiftslate.floating.engine.pack.*
+import android.view.VelocityTracker
 import com.musheer360.swiftslate.floating.engine.PetSim
 import com.musheer360.swiftslate.floating.engine.PetTuning
 import com.musheer360.swiftslate.floating.engine.drawPet
@@ -104,7 +107,7 @@ internal class FloatingAgentOverlay(
     private data class Area(val width: Int, val height: Int, val left: Int, val top: Int)
     private class Session(
         val root: FrameLayout, val view: ComposeView, val owner: WindowOwner,
-        val sim: PetSim, val art: BeepArt, val frame: FloatArray,
+        val sim: PetSim, val art: PetArt, val frame: FloatArray,
         val params: WindowManager.LayoutParams, val area: Area
     )
 
@@ -143,13 +146,17 @@ internal class FloatingAgentOverlay(
         return try {
             val area = screenArea(manager)
             if (area.width <= 0 || area.height <= 0) return false
-            // Keep the actual touch window small. The default tune rests after 5 s;
-            // don't wander over a person's input until they explicitly drag the bot.
-            val density = service.resources.displayMetrics.density
+            val profile = service.petProfile()
+            if (!profile.optBoolean("outside",true) && service.rootInActiveWindow?.packageName?.toString() != service.packageName) return false
+            PetPacks.init(service)
+            PackPower.start(service)
+            val density = service.resources.displayMetrics.density * profile.optInt("size",100)/100f
             val sim = PetSim(density)
-            val art = BeepArt(density, 0)
+            val id = profile.optString("pet","Beep")
+            val art = profile.petArt(density,id,true)
+            sim.lines = PetLines(profile.optString("name$id").ifBlank { PetPacks.info(id.removePrefix("pack:"))?.name ?: id })
+            sim.tuning = profile.tune()
             sim.art = art
-            sim.tuning = PetTuning(wander = false)
             sim.boundsW = area.width.toFloat()
             sim.boundsH = area.height.toFloat()
             val frame = FloatArray(4).also { art.windowFrame(sim, it) }
@@ -169,6 +176,14 @@ internal class FloatingAgentOverlay(
             val root = object : FrameLayout(service) {
                 override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
             }
+            root.alpha = profile.optInt("alpha",100)/100f
+            if (profile.optBoolean("typing") && Build.VERSION.SDK_INT >= 30) {
+                root.setOnApplyWindowInsetsListener { _, insets ->
+                    val hidden = insets.isVisible(WindowInsets.Type.ime()) && activeLiveMode == null
+                    root.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+                    insets
+                }
+            }
             root.setViewTreeLifecycleOwner(owner)
             root.setViewTreeSavedStateRegistryOwner(owner)
             val view = ComposeView(service)
@@ -181,7 +196,7 @@ internal class FloatingAgentOverlay(
             snapPosition(ses)
             sim.hapticLight = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
             sim.hapticStrong = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-            root.contentDescription = "Floating robot. Tap for Live Chat and Reply; drag to move; hold to close."
+            root.contentDescription = "Floating robot. Tap for Live Chat and Reply; drag to move; hold for special move."
             root.isClickable = true
             installTouch(ses)
             view.setContent {
@@ -275,13 +290,28 @@ internal class FloatingAgentOverlay(
         var dragging = false
         var held = false
         var lastTap = 0L
+        var tracker: VelocityTracker? = null
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { tracker?.recycle(); tracker = null }
+        })
         val openMenu = Runnable { if (session === ses) toggleMenu(ses) }
         val close = Runnable {
             handler.removeCallbacks(openMenu)
             held = true
-            if (session === ses && !dragging) hide()
+            if (session === ses && !dragging) sim.special()
         }
         view.setOnTouchListener { _, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                tracker?.recycle()
+                tracker = VelocityTracker.obtain()
+            }
+            tracker?.let {
+                val sample = MotionEvent.obtain(event)
+                sample.setLocation(event.rawX,event.rawY)
+                it.addMovement(sample)
+                sample.recycle()
+            }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
@@ -313,7 +343,13 @@ internal class FloatingAgentOverlay(
                 }
                 MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(close)
-                    if (dragging) sim.onDragEnd(0f, 0f)
+                    val speed = tracker
+                    tracker = null
+                    speed?.computeCurrentVelocity(1000)
+                    val vx = speed?.xVelocity ?: 0f
+                    val vy = speed?.yVelocity ?: 0f
+                    speed?.recycle()
+                    if (dragging) sim.onDragEnd(vx,vy)
                     else if (!held) {
                         if (lastTap != 0L && event.eventTime - lastTap < ViewConfiguration.getDoubleTapTimeout()) {
                             lastTap = 0L
@@ -330,6 +366,8 @@ internal class FloatingAgentOverlay(
                 }
                 MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
                     handler.removeCallbacks(close)
+                    tracker?.recycle()
+                    tracker = null
                     if (dragging) sim.onDragEnd(0f, 0f)
                     dragging = false
                     held = true
@@ -383,7 +421,7 @@ internal class FloatingAgentOverlay(
                 onStopLive()
             }
         } else {
-            label("Reads this visible chat using accessibility and local OCR. Chat text is sent to your configured AI provider.", 13f)
+            label("Reads visible text above the focused field with accessibility and local OCR. This text goes to your configured AI provider.", 13f)
             button("Draft Reply · Write only") {
                 closeMenu()
                 onModeSelected(LiveReplyMode.DRAFT)
@@ -392,7 +430,7 @@ internal class FloatingAgentOverlay(
                 // Separate explicit confirmation: do not enable merely by opening the menu.
                 panel.removeAllViews()
                 label("Enable automatic sending?", 18f)
-                label("Replies will be sent without your review in this verified WhatsApp chat. Stop at any time by tapping the robot. The session ends after 10 minutes or 10 sends.", 13f)
+                label("Replies will be sent without your review in the active chat. Stop at any time by tapping the robot. The session ends after 10 minutes or 10 sends.", 13f)
                 button("Enable Auto Reply for this chat") {
                     closeMenu()
                     onModeSelected(LiveReplyMode.AUTO)
@@ -400,6 +438,19 @@ internal class FloatingAgentOverlay(
                 button("Cancel") { closeMenu() }
             }
         }
+        val actions = LinearLayout(service)
+        fun play(title: String, action: () -> Unit) {
+            actions.addView(Button(service).apply {
+                text = title
+                isAllCaps = false
+                setOnClickListener { closeMenu(); action() }
+            },LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        play("Dance") { ses.sim.dance() }
+        play("Feed") { ses.sim.treat() }
+        play("Nap") { ses.sim.nap() }
+        panel.addView(actions)
+        button("Hide pet") { hide() }
         button("Close menu") { closeMenu() }
         val width = dp(320).coerceAtMost(ses.area.width)
         val lp = WindowManager.LayoutParams(
@@ -439,12 +490,17 @@ internal class FloatingAgentOverlay(
         } else if (succeeded) {
             if (sim.agentWorking) {
                 sim.setAgentWorking(false, celebrateOnStop = false)
-                sim.celebrate()
+                if (sim.tuning.agentReact) sim.celebrate()
             }
         } else {
             // Avoid celebrating a failure or cancellation.
             sim.setAgentWorking(false, celebrateOnStop = false)
         }
+    }
+
+    fun checkForeground() {
+        if (session != null && !service.petProfile().optBoolean("outside",true) &&
+            service.rootInActiveWindow?.packageName?.toString() != service.packageName) hide()
     }
 
     fun onConfigurationChanged() {
@@ -472,6 +528,7 @@ internal class FloatingAgentOverlay(
             runCatching { service.unregisterReceiver(screenOff) }
         }
         if (ses == null) return
+        ses.sim.art = null
         runCatching { wm?.removeViewImmediate(ses.root) }
         runCatching { ses.view.disposeComposition() }
         runCatching { ses.owner.stop() }

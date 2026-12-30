@@ -134,6 +134,8 @@ kotlin {
 }
 
 dependencies {
+    implementation("io.coil-kt:coil-svg:2.7.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")

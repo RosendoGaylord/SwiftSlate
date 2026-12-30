@@ -1,8 +1,9 @@
 package com.musheer360.swiftslate.floating.engine
 
 /** Local dialogue adapter; deliberately independent of AntiGem's app and translation system. */
-class PetLines {
-    fun name() = "Beep"
+class PetLines(private val nickname: String = "Beep") {
+    fun name() = nickname
+    fun special2() = "Ta-da!"
     fun hello() = "Hello!"
     fun tap() = "Beep!"
     fun special() = "Zap!"

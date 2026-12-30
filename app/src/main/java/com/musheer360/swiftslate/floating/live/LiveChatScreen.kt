@@ -15,7 +15,8 @@ internal data class ChatScreen(
     val lines: List<ChatLine>,
     val emptyEditor: Boolean,
     val strictChat: Boolean,
-    val atBottom: Boolean
+    val atBottom: Boolean,
+    val composer: Rect
 ) {
     val messageKey: String get() = lines.takeLast(5).joinToString("\u001e") {
         it.direction.name + ":" + it.text
@@ -64,27 +65,30 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
         val root = service.rootInActiveWindow ?: return null
         try {
             val pkg = root.packageName?.toString() ?: return null
-            if (pkg !in LiveChatPolicy.draftApps) return null
+            if (pkg.isBlank() || pkg == service.packageName || pkg == "android" || pkg == "com.android.systemui") return null
             val rootBounds = Rect().also(root::getBoundsInScreen)
             if (rootBounds.isEmpty) return null
             val all = snapshot(root)
-            if (all.any { it.password && it.focused }) return null
+            if (all.any { it.password }) return null
             val whatsapp = pkg in LiveChatPolicy.whatsApp
-            val strictEditors = all.filter { it.editable && !it.password && it.id == pkg + ":id/entry" }
+            val strictEditors = if (!whatsapp) emptyList() else all.filter { it.editable && !it.password && it.id == pkg + ":id/entry" }
             val focusedEditors = all.filter { it.editable && !it.password && it.focused }
             val editor = strictEditors.singleOrNull() ?: focusedEditors.singleOrNull() ?: return null
             if (!editor.enabled) return null
             val density = service.resources.displayMetrics.density
             val strictHeader = all.filter {
-                it.id == pkg + ":id/conversation_contact_name" && it.text.isNotBlank()
+                !it.editable && it.text.isNotBlank() && it.bounds.bottom <= rootBounds.top + 140 * density &&
+                    (it.id == pkg + ":id/conversation_contact_name" || (!whatsapp &&
+                        it.id.substringAfterLast('/').lowercase() in setOf("chat_title", "conversation_title",
+                            "toolbar_title", "contact_name", "chat_name", "thread_title", "recipient_name")))
             }.singleOrNull()
             val header = strictHeader ?: all.filter {
                 !it.editable && it.text.isNotBlank() && it.text.length <= 120 &&
                     it.bounds.top >= rootBounds.top &&
                     it.bounds.bottom <= rootBounds.top + 120 * density &&
                     it.bounds.bottom < editor.bounds.top
-            }.minByOrNull { it.bounds.top } ?: return null
-            val chatArea = Rect(rootBounds.left, header.bounds.bottom, rootBounds.right, editor.bounds.top)
+            }.minByOrNull { it.bounds.top }
+            val chatArea = Rect(rootBounds.left, header?.bounds?.bottom ?: rootBounds.top, rootBounds.right, editor.bounds.top)
             if (chatArea.height() < 70 * density || chatArea.width() < 100 * density) return null
 
             val list = all.filter {
@@ -95,7 +99,11 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
             }.maxByOrNull { it.bounds.width().toLong() * it.bounds.height() }
             if (list != null) chatArea.intersect(list.bounds)
             if (chatArea.isEmpty) return null
-            val strict = whatsapp && strictHeader != null && strictEditors.size == 1 && list != null &&
+            val strict = strictHeader != null && list != null &&
+                (if (whatsapp) strictEditors.size == 1 else focusedEditors.size == 1 &&
+                    editor.id.substringAfterLast('/').lowercase() in setOf("message_input", "message_edit_text",
+                        "compose_text", "compose_edit_text", "chat_input", "input_message", "message",
+                        "message_field", "message_input_text", "composer", "entry", "edit_message")) &&
                 service.resources.configuration.layoutDirection != View.LAYOUT_DIRECTION_RTL
             val visibleText = all.filter {
                 !it.editable && !it.password && it.text.isNotBlank() &&
@@ -103,7 +111,10 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                     it.bounds.left >= chatArea.left && it.bounds.right <= chatArea.right
             }.sortedWith(compareBy<Item> { it.bounds.top }.thenBy { it.bounds.left })
             val messageNodes = if (whatsapp) visibleText.filter { it.id == pkg + ":id/message_text" }
-                else emptyList()
+                else visibleText.filter { it.id.substringAfterLast('/').lowercase() in setOf(
+                    "message_text", "message_body", "chat_message_text", "text_message",
+                    "message_content", "message_text_view", "message_bubble_text", "bubble_text"
+                ) }
             val lines = if (messageNodes.isNotEmpty()) {
                 messageNodes.takeLast(16).map {
                     ChatLine(it.text, LiveChatPolicy.direction(
@@ -114,8 +125,8 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
                 visibleText.filter { it.text.length >= 2 }.takeLast(16).map { ChatLine(it.text, Direction.UNKNOWN) }
             }
             return ChatScreen(
-                ChatTarget(pkg, root.windowId, header.text, editor.hash), rootBounds, chatArea,
-                lines, editor.text.isBlank() || editor.hint, strict, list != null && !list.forward
+                ChatTarget(pkg, root.windowId, header?.text.orEmpty(), editor.hash), rootBounds, chatArea,
+                lines, editor.text.isBlank() || editor.hint, strict && messageNodes.isNotEmpty(), list != null && !list.forward, Rect(editor.bounds)
             )
         } finally { recycle(root) }
     }
@@ -149,7 +160,7 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
     fun editorMatches(target: ChatTarget, text: String): Boolean =
         withEditor(target) { it.refresh() && it.text?.toString() == text } ?: false
 
-    /** The only send operation: exactly one visible enabled WhatsApp send resource in this same chat. */
+    /** The only send operation: exactly one visible enabled send control in this same chat. */
     fun clickSend(target: ChatTarget, text: String, expectedMessageKey: String): Boolean {
         val fresh = read() ?: return false
         if (fresh.target != target || fresh.messageKey != expectedMessageKey || !fresh.strictChat ||
@@ -157,13 +168,39 @@ internal class LiveChatScreen(private val service: AccessibilityService) {
         val root = service.rootInActiveWindow ?: return false
         try {
             if (root.packageName?.toString() != target.packageName || root.windowId != target.windowId) return false
-            val buttons = root.findAccessibilityNodeInfosByViewId(target.packageName + ":id/send")
+            val candidates = mutableListOf<AccessibilityNodeInfo>()
+            var count = 0
+            fun matches(node: AccessibilityNodeInfo): Boolean {
+                if (!node.isVisibleToUser || !node.isClickable || !node.isEnabled || node.isEditable ||
+                    node.packageName?.toString() != target.packageName || node.windowId != target.windowId) return false
+                val bounds = Rect().also(node::getBoundsInScreen)
+                if (bounds.isEmpty || bounds.centerY() !in fresh.composer.top..fresh.composer.bottom ||
+                    bounds.centerX() in fresh.composer.left..fresh.composer.right) return false
+                val id = node.viewIdResourceName.orEmpty()
+                if (target.packageName in LiveChatPolicy.whatsApp) return id == target.packageName + ":id/send"
+                val caption = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
+                    ?: node.text?.toString().orEmpty()
+                return LiveChatPolicy.isSend(id, caption)
+            }
+            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+                if (++count > 650 || depth > 25) { count = 651; return }
+                for (index in 0 until node.childCount) {
+                    if (count > 650) return
+                    val child = node.getChild(index) ?: continue
+                    val keep = matches(child)
+                    if (keep) candidates.add(child)
+                    try { visit(child, depth + 1) } finally { if (!keep) recycle(child) }
+                }
+            }
             try {
-                val send = buttons.singleOrNull { it.isVisibleToUser && it.isEnabled && it.isClickable }
-                    ?: return false
-                if (!send.refresh() || !send.isEnabled || !send.isVisibleToUser || !send.isClickable) return false
+                visit(root, 0)
+                val send = candidates.singleOrNull() ?: return false
+                if (count > 650 || !send.refresh() || !matches(send)) return false
+                val latest = read() ?: return false
+                if (latest.target != target || latest.messageKey != expectedMessageKey ||
+                    !latest.strictChat || !latest.atBottom || !editorMatches(target, text)) return false
                 return send.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            } finally { buttons.forEach(::recycle) }
+            } finally { candidates.forEach(::recycle) }
         } finally { recycle(root) }
     }
 }

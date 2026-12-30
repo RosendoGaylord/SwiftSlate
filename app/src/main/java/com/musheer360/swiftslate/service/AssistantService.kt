@@ -147,8 +147,16 @@ class AssistantService : AccessibilityService() {
         val SPINNER_FRAMES = arrayOf("◐", "◓", "◑", "◒")
     }
 
+    private val petListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when (key) {
+            "profile" -> floatingAgent.onConfigurationChanged()
+            "toggle" -> floatingAgent.toggle()
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        getSharedPreferences("floating_pets",0).registerOnSharedPreferenceChangeListener(petListener)
         try {
             keyManager = (applicationContext as SwiftSlateApp).keyManager
             commandManager = CommandManager(applicationContext)
@@ -208,6 +216,7 @@ class AssistantService : AccessibilityService() {
             if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && liveReplyDelegate.isInitialized()) {
                 liveReply.onWindowChanged(event.packageName?.toString())
             }
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) floatingAgent.checkForeground()
             handleAccessibilityEvent(event)
         } catch (e: Exception) {
             // AccessibilityNodeInfo methods throw IllegalStateException when the underlying
@@ -1164,6 +1173,7 @@ class AssistantService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        getSharedPreferences("floating_pets",0).unregisterOnSharedPreferenceChangeListener(petListener)
         floatingAgent.hide()
         super.onDestroy()
         flushPendingClipRestore()

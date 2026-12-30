@@ -11,10 +11,14 @@ internal object LiveChatPolicy {
     const val SKIP = "SWIFTSLATE_SKIP"
 
     val whatsApp = setOf("com.whatsapp", "com.whatsapp.w4b")
-    val draftApps = whatsApp + setOf(
-        "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram",
-        "org.thoughtcrime.securesms", "com.facebook.orca", "com.google.android.apps.messaging"
-    )
+    private val sendIds = setOf("send", "send_button", "send_message", "send_message_button",
+        "send_btn", "btn_send", "sendbutton", "sendmessagebutton", "message_send_button")
+    private val sendLabels = setOf("send", "send message", "পাঠান", "মেসেজ পাঠান", "भेजें", "संदेश भेजें")
+    fun isSend(id: String, label: String): Boolean {
+        val name = id.substringAfterLast('/').lowercase()
+        val caption = label.trim().lowercase()
+        return (name in sendIds && caption.isEmpty()) || caption in sendLabels
+    }
 
     fun direction(left: Int, right: Int, bodyLeft: Int, bodyRight: Int): Direction {
         val width = (bodyRight - bodyLeft).coerceAtLeast(1)
@@ -28,7 +32,7 @@ internal object LiveChatPolicy {
     }
 
     fun canAuto(packageName: String, strictChat: Boolean, atBottom: Boolean, last: ChatLine?): Boolean =
-        packageName in whatsApp && strictChat && atBottom && last?.direction == Direction.INCOMING
+        packageName.isNotBlank() && strictChat && atBottom && last?.direction == Direction.INCOMING
 
     fun transcript(lines: List<ChatLine>, ocr: String): String = buildString {
         lines.takeLast(10).forEach { line ->

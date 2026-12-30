@@ -59,11 +59,11 @@ internal class LiveReplyController(
                 delay(350) // let the non-focusable robot menu detach
                 val first = settledScreen()
                 if (first == null) {
-                    notify("Open a supported chat and its message field first.")
+                    notify("Focus an empty message field with visible conversation text first.")
                     return@launch
                 }
                 if (mode == LiveReplyMode.AUTO && !first.strictChat) {
-                    notify("Auto send requires a verified WhatsApp conversation. Use Draft Reply here.")
+                    notify("Could not verify the chat and message list. Try Draft Reply.")
                     return@launch
                 }
                 val target = first.target
@@ -73,7 +73,7 @@ internal class LiveReplyController(
                 var previousKey: String? = null
                 var lastSent = 0L
                 var sentCount = 0
-                // Non-WhatsApp / unclassified drafts are one-shot to avoid replying to one's own text.
+                // Unclassified drafts are one-shot to avoid replying to one's own text.
                 val oneShot = mode == LiveReplyMode.DRAFT && !first.strictChat
                 while (isActive && token == epoch && SystemClock.elapsedRealtime() < deadline) {
                     if (service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) break

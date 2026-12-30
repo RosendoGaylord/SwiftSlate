@@ -13,12 +13,21 @@ class LiveChatPolicyTest {
     @Test fun autoRequiresKnownChatAtBottomAndIncomingMessage() {
         val incoming = ChatLine("Hello", Direction.INCOMING)
         assertTrue(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming))
-        assertFalse(LiveChatPolicy.canAuto("org.telegram.messenger", true, true, incoming))
+        assertTrue(LiveChatPolicy.canAuto("org.telegram.messenger", true, true, incoming))
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", false, true, incoming))
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, false, incoming))
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming.copy(direction = Direction.OUTGOING)))
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming.copy(direction = Direction.UNKNOWN)))
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, null))
+    }
+
+    @Test fun sendSelectorRejectsUnrelatedControls() {
+        assertTrue(LiveChatPolicy.isSend("other.chat:id/send_button", ""))
+        assertTrue(LiveChatPolicy.isSend("", "Send message"))
+        assertTrue(LiveChatPolicy.isSend("", "পাঠান"))
+        assertFalse(LiveChatPolicy.isSend("other.chat:id/send", "Send money"))
+        assertFalse(LiveChatPolicy.isSend("", "Send photo"))
+        assertFalse(LiveChatPolicy.canAuto("other.chat", false, true, ChatLine("Hi", Direction.INCOMING)))
     }
 
     @Test fun rejectsSkipAndRiskyAutoPayloads() {
