@@ -8,6 +8,13 @@ class LiveChatPolicyTest {
         assertEquals(Direction.INCOMING, LiveChatPolicy.direction(20, 120, 0, 400))
         assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(280, 380, 0, 400))
         assertEquals(Direction.UNKNOWN, LiveChatPolicy.direction(20, 380, 0, 400))
+        // Centered banners / symmetric rows stay UNKNOWN.
+        assertEquals(Direction.UNKNOWN, LiveChatPolicy.direction(100, 300, 0, 400))
+        // Long multi-line bubbles clearly anchored to one side still classify accurately.
+        assertEquals(Direction.INCOMING, LiveChatPolicy.direction(48, 920, 0, 1080))
+        assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(160, 1032, 0, 1080))
+        // Short outgoing bubble shifted slightly left by timestamp + read ticks.
+        assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(700, 820, 0, 1080))
     }
 
     @Test fun autoRequiresKnownChatAtBottomAndIncomingMessage() {
@@ -21,8 +28,9 @@ class LiveChatPolicyTest {
         assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, null))
     }
 
-    @Test fun sendSelectorRejectsUnrelatedControls() {
+    @Test fun sendSelectorSupportsCommonIdsAndRejectsUnrelatedControls() {
         assertTrue(LiveChatPolicy.isSend("other.chat:id/send_button", ""))
+        assertTrue(LiveChatPolicy.isSend("other.chat:id/iv_send", ""))
         assertTrue(LiveChatPolicy.isSend("", "Send message"))
         assertTrue(LiveChatPolicy.isSend("", "পাঠান"))
         assertFalse(LiveChatPolicy.isSend("other.chat:id/send", "Send money"))

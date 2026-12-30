@@ -1,5 +1,7 @@
 package com.musheer360.swiftslate.floating.live
 
+import java.util.Locale
+
 internal enum class LiveReplyMode { DRAFT, AUTO }
 internal enum class Direction { INCOMING, OUTGOING, UNKNOWN }
 internal data class ChatLine(val text: String, val direction: Direction)
@@ -11,8 +13,11 @@ internal object LiveChatPolicy {
     const val SKIP = "SWIFTSLATE_SKIP"
 
     val whatsApp = setOf("com.whatsapp", "com.whatsapp.w4b")
-    private val sendIds = setOf("send", "send_button", "send_message", "send_message_button",
-        "send_btn", "btn_send", "sendbutton", "sendmessagebutton", "message_send_button")
+    private val sendIds = setOf(
+        "send", "send_button", "send_message", "send_message_button",
+        "send_btn", "btn_send", "sendbutton", "sendmessagebutton", "message_send_button",
+        "send_icon", "iv_send", "ib_send", "msg_send", "chat_send", "composer_send_button"
+    )
     private val sendLabels = setOf("send", "send message", "পাঠান", "মেসেজ পাঠান", "भेजें", "संदेश भेजें")
     fun isSend(id: String, label: String): Boolean {
         val name = id.substringAfterLast('/').lowercase()
@@ -20,15 +25,35 @@ internal object LiveChatPolicy {
         return (name in sendIds && caption.isEmpty()) || caption in sendLabels
     }
 
+    /**
+     * Classifies a message bubble as incoming (left-anchored), outgoing (right-anchored),
+     * or unknown (centered / symmetric / full-width banners).
+     *
+     * Handles both short single-line bubbles and long multi-line bubbles where the midpoint
+     * approaches center while one edge remains strongly pinned to the side margin.
+     */
     fun direction(left: Int, right: Int, bodyLeft: Int, bodyRight: Int): Direction {
-        val width = (bodyRight - bodyLeft).coerceAtLeast(1)
+        val width = (bodyRight - bodyLeft).coerceAtLeast(1).toDouble()
         val mid = (left + right) / 2.0
         val position = (mid - bodyLeft) / width
+        val leftGap = (left - bodyLeft) / width
+        val rightGap = (bodyRight - right) / width
         return when {
-            position < 0.44 && left - bodyLeft < width * 0.22 -> Direction.INCOMING
-            position > 0.56 && bodyRight - right < width * 0.22 -> Direction.OUTGOING
+            position < 0.44 && leftGap < 0.22 -> Direction.INCOMING
+            leftGap < 0.14 && rightGap > leftGap + 0.06 && position < 0.48 -> Direction.INCOMING
+            position > 0.56 && rightGap < 0.22 -> Direction.OUTGOING
+            rightGap < 0.14 && leftGap > rightGap + 0.06 && position > 0.52 -> Direction.OUTGOING
+            position > 0.62 && leftGap > 0.45 && rightGap < 0.30 -> Direction.OUTGOING
             else -> Direction.UNKNOWN
         }
+    }
+
+    fun directionDebug(left: Int, right: Int, bodyLeft: Int, bodyRight: Int): String {
+        val width = (bodyRight - bodyLeft).coerceAtLeast(1).toDouble()
+        val pos = ((left + right) / 2.0 - bodyLeft) / width
+        val lGap = (left - bodyLeft) / width
+        val rGap = (bodyRight - right) / width
+        return String.format(Locale.US, "pos=%.2f lGap=%.2f rGap=%.2f", pos, lGap, rGap)
     }
 
     fun canAuto(packageName: String, strictChat: Boolean, atBottom: Boolean, last: ChatLine?): Boolean =

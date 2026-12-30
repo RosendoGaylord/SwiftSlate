@@ -290,7 +290,7 @@ internal object PackParser {
     fun parse(text: String): PackManifest {
         if (text.length > PackLimits.JSON_BYTES) throw PackError("pack-size", "pack.json is over 512 KB")
         val o = try {
-            JSONObject(text.removePrefix("﻿"))
+            JSONObject(text.removePrefix("\uFEFF"))
         } catch (e: Exception) {
             throw PackError("json-invalid", e.message ?: "")
         }

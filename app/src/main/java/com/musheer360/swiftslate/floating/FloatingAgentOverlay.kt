@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -23,6 +25,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Button
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -62,6 +65,8 @@ import com.musheer360.swiftslate.floating.engine.PetSim
 import com.musheer360.swiftslate.floating.engine.PetTuning
 import com.musheer360.swiftslate.floating.engine.drawPet
 import com.musheer360.swiftslate.floating.engine.petLoop
+import com.musheer360.swiftslate.MainActivity
+import com.musheer360.swiftslate.floating.live.LiveReplyDiagnostics
 import com.musheer360.swiftslate.floating.live.LiveReplyMode
 import kotlinx.coroutines.flow.collect
 import kotlin.math.hypot
@@ -233,7 +238,7 @@ internal class FloatingAgentOverlay(
                             color = Color(0xFFF0F6FF),
                             textAlign = TextAlign.Center,
                             fontSize = 10.sp,
-                            maxLines = 1
+                            maxLines = 2
                         )
                     }
                 }
@@ -446,10 +451,57 @@ internal class FloatingAgentOverlay(
                 setOnClickListener { closeMenu(); action() }
             },LinearLayout.LayoutParams(0, -2, 1f))
         }
+        play("Wave") { ses.sim.waveHello() }
         play("Dance") { ses.sim.dance() }
         play("Feed") { ses.sim.treat() }
         play("Nap") { ses.sim.nap() }
         panel.addView(actions)
+        button("Customize pet") {
+            closeMenu()
+            runCatching {
+                service.startActivity(Intent(service, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra("open_pets", true)
+                })
+            }.onFailure { Log.w(TAG, "Could not open pet settings", it) }
+        }
+        button("Diagnostics") {
+            panel.removeAllViews()
+            label("Live Reply diagnostics", 16f)
+            label("Metadata only (no chat text or OCR content).", 11f)
+            val scroll = ScrollView(service)
+            val logView = TextView(service).apply {
+                text = LiveReplyDiagnostics.latest(24)
+                textSize = 10f
+                typeface = android.graphics.Typeface.MONOSPACE
+                setTextColor(0xFFDDEEFF.toInt())
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+            scroll.addView(logView)
+            panel.addView(scroll, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(220)
+            ))
+            val diagActions = LinearLayout(service)
+            diagActions.addView(Button(service).apply {
+                text = "Copy"
+                isAllCaps = false
+                setOnClickListener {
+                    val clip = ClipData.newPlainText("SwiftSlate LiveReply log", LiveReplyDiagnostics.snapshot())
+                    service.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+                    logView.text = "Copied full diagnostic log.\n\n" + LiveReplyDiagnostics.latest(20)
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            diagActions.addView(Button(service).apply {
+                text = "Clear"
+                isAllCaps = false
+                setOnClickListener {
+                    LiveReplyDiagnostics.clear()
+                    logView.text = LiveReplyDiagnostics.latest(24)
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            panel.addView(diagActions)
+            button("Close menu") { closeMenu() }
+        }
         button("Hide pet") { hide() }
         button("Close menu") { closeMenu() }
         val width = dp(320).coerceAtMost(ses.area.width)

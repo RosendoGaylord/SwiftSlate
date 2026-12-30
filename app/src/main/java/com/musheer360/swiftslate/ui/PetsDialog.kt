@@ -16,6 +16,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.musheer360.swiftslate.floating.*
 import com.musheer360.swiftslate.floating.engine.*
 import com.musheer360.swiftslate.floating.engine.pack.*
+import com.musheer360.swiftslate.floating.live.LiveReplyDiagnostics
 import com.musheer360.swiftslate.manager.KeyManager
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -90,7 +91,7 @@ private fun PetSample(id:String, data:JSONObject, select:()->Unit, edit:()->Unit
 @Composable
 internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
     val ctx=LocalContext.current
-    remember(ctx) { PetPacks.init(ctx); PetStore.init(ctx); Unit }
+    LaunchedEffect(ctx) { PetPacks.init(ctx); PetStore.init(ctx) }
     val scope=rememberCoroutineScope()
     var data by remember { mutableStateOf(ctx.petProfile()) }
     fun set(k:String,v:Any) { data=JSONObject(data.toString()).put(k,v) }
@@ -185,6 +186,22 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
                         val move=listOf(30,60,0)
                         Choices("Moving FPS",listOf("30","60","Screen"),move.indexOf(data.optInt("move",0))){set("move",move[it])}
                         Choices("Picture pets while working",listOf("Full","Calm","Still"),data.optInt("work",1)){set("work",it)}
+                    }
+                    PetSection("Live Reply diagnostics") {
+                        var diagText by remember { mutableStateOf(LiveReplyDiagnostics.latest(30)) }
+                        Text("Stage metadata only — no chat messages, OCR text, contact names or replies are recorded.",style=MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick={diagText=LiveReplyDiagnostics.latest(30)}) { Text("Refresh") }
+                            OutlinedButton(onClick={
+                                val clip=android.content.ClipData.newPlainText("SwiftSlate LiveReply log",LiveReplyDiagnostics.snapshot())
+                                ctx.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
+                                message="Diagnostics copied to clipboard"
+                            }) { Text("Copy log") }
+                            TextButton(onClick={LiveReplyDiagnostics.clear();diagText=LiveReplyDiagnostics.latest(30)}) { Text("Clear") }
+                        }
+                        Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.small) {
+                            Text(diagText,Modifier.fillMaxWidth().padding(8.dp),style=MaterialTheme.typography.bodySmall,fontFamily=androidx.compose.ui.text.font.FontFamily.Monospace)
+                        }
                     }
                     TextButton(onClick={data=JSONObject()},modifier=Modifier.fillMaxWidth()) { Text("Restore defaults") }
                 }

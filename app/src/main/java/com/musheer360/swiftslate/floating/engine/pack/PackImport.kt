@@ -56,7 +56,7 @@ internal object PackImport {
                 val prefix = path.removeSuffix("pack.json")
                 val text = read(z, files.getValue(path), PackLimits.JSON_BYTES.toLong()).toString(Charsets.UTF_8)
                 val json = try {
-                    JSONObject(text.removePrefix("﻿"))
+                    JSONObject(text.removePrefix("\uFEFF"))
                 } catch (e: Exception) {
                     throw PackError("json-invalid", e.message ?: "")
                 }
@@ -137,7 +137,7 @@ internal object PackImport {
     private fun codex(z: ZipFile, files: Map<String, ZipEntry>, path: String, into: File): Staged {
         val prefix = path.removeSuffix("pet.json")
         val meta = try {
-            JSONObject(read(z, files.getValue(path), PackLimits.JSON_BYTES.toLong()).toString(Charsets.UTF_8).removePrefix("﻿"))
+            JSONObject(read(z, files.getValue(path), PackLimits.JSON_BYTES.toLong()).toString(Charsets.UTF_8).removePrefix("\uFEFF"))
         } catch (e: PackError) {
             throw e
         } catch (e: Exception) {
