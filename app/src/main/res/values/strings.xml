@@ -155,4 +155,5 @@
     <string name="dashboard_service_killed_title">SwiftSlate was interrupted</string>
     <string name="dashboard_service_killed_message">The background service stopped unexpectedly. Re-enable it in accessibility settings to keep using commands.</string>
     <string name="dashboard_service_killed_dismiss">Dismiss</string>
+    <string name="floating_agent_unavailable" translatable="false">Could not show the floating robot.</string>
 </resources>

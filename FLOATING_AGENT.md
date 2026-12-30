@@ -1,0 +1,11 @@
+# Floating Agent (experimental)
+
+This branch adds only the floating companion to SwiftSlate. With its accessibility service enabled, type `?agent` (or your configured prefix plus `agent`) at the end of an editable field. SwiftSlate removes the trigger and preserves the preceding draft verbatim; it opens/closes a small accessibility overlay. Password fields remain excluded. The robot can be dragged, tapped, double-tapped, or held to close. Screen off, service interruption and shutdown close the overlay. The default uses AntiGem's balanced idle/rest simulation, with wandering disabled. Existing text AI commands can animate a visible robot when processing and celebrate successful results; the robot itself sends no text, performs no external actions, and does not call an AI.
+
+Initial scope: one robot, local speech bubbles, animation, drag and idle/sleep. No AntiGem agent, authentication, gallery, pack store, separate overlay permission, or settings panel is imported. A field must implement Android ACTION_SET_TEXT to use the trigger. The feature does not use the clipboard or auto-send messages. Test on WhatsApp, Telegram and a browser input field; device-dependent accessibility behavior must be verified. Rotation recreates the overlay at its default location.
+
+## Source and licensing
+
+The rendering and simulation files `PetSim.kt`, `PetArt.kt`, `PetBeep.kt` come from [AntiGem's pet-engine](https://github.com/antigem/antigem/tree/c022d149331986ab2e49b93aa700236b2270d29e/pet-engine/src/main/java/ai/antigem/ui/components/pet), commit `c022d149331986ab2e49b93aa700236b2270d29e`. The original GPL-3.0 license applies: their package names were adapted and an optional stop-celebration control was added, and SwiftSlate provides a new independent window/gesture controller and local dialogue adapter. AntiGem's copyright remains with its original contributors.
+
+This experimental combined branch is distributed under GPL-3.0 (see LICENSE). Original SwiftSlate source retains its MIT terms and copyright notice, copied verbatim in LICENSE-SwiftSlate-MIT. The existing master branch is unchanged. Source for this combined work is available in this branch. Do not distribute binary builds without satisfying the GPL-3.0 and original MIT obligations.

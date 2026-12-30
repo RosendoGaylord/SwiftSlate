@@ -90,17 +90,17 @@ class CommandManagerTest {
     // --- getCommands ---
 
     @Test
-    fun getCommands_returnsFifteenBuiltInByDefault() {
+    fun getCommands_returnsSixteenByDefault() {
         val commands = commandManager.getCommands()
-        assertEquals(15, commands.size)
+        assertEquals(16, commands.size)
     }
 
     @Test
     fun getCommands_systemCommandsHaveIsBuiltInTrue() {
         val commands = commandManager.getCommands()
-        val systemTriggers = listOf("?undo", "?copy", "?cut", "?paste", "?replace", "?translate:xx")
+        val systemTriggers = listOf("?undo", "?copy", "?cut", "?paste", "?replace", "?agent", "?translate:xx")
         val systemCommands = commands.filter { it.trigger in systemTriggers }
-        assertEquals(6, systemCommands.size)
+        assertEquals(7, systemCommands.size)
         assertTrue(systemCommands.all { it.isBuiltIn })
     }
 
@@ -117,7 +117,7 @@ class CommandManagerTest {
     fun getCommands_afterAddingCustom_includesIt() {
         commandManager.saveCustomCommand(Command("?myCmd", "do something"))
         val commands = commandManager.getCommands()
-        assertEquals(16, commands.size)
+        assertEquals(17, commands.size)
         assertTrue(commands.any { it.trigger == "?myCmd" })
     }
 
@@ -148,6 +148,24 @@ class CommandManagerTest {
     @Test
     fun removeCustomCommand_nonExistentTrigger_doesNotCrash() {
         commandManager.removeCustomCommand("?nonexistent")
+    }
+
+    @Test
+    fun floatingAgent_isLocalBuiltInAndSupportsAloneOrSuffix() {
+        for (text in listOf("?agent", "draft ?agent")) {
+            val command = commandManager.findCommand(text)
+            assertNotNull(command)
+            assertEquals("?agent", command!!.trigger)
+            assertTrue(command.isBuiltIn)
+        }
+        assertNull(commandManager.findCommand("draft ?agen"))
+    }
+
+    @Test
+    fun floatingAgent_respectsCustomPrefix() {
+        assertTrue(commandManager.setTriggerPrefix("!"))
+        assertTrue(commandManager.findCommand("draft !agent")!!.isBuiltIn)
+        assertNull(commandManager.findCommand("draft ?agent"))
     }
 
     // --- getTriggerPrefix / setTriggerPrefix ---

@@ -1,0 +1,355 @@
+package com.musheer360.swiftslate.floating
+
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.PixelFormat
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.savedstate.SavedStateRegistry
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import com.musheer360.swiftslate.floating.engine.BeepArt
+import com.musheer360.swiftslate.floating.engine.PetSim
+import com.musheer360.swiftslate.floating.engine.PetTuning
+import com.musheer360.swiftslate.floating.engine.drawPet
+import com.musheer360.swiftslate.floating.engine.petLoop
+import kotlinx.coroutines.flow.collect
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+/**
+ * An opt-in, bounded, non-focusable overlay owned by the existing accessibility service.
+ * No app content, network access, extra overlay permission, or agent execution lives here.
+ * All methods are called on the main thread; the Compose window owns its simulation loop.
+ */
+internal class FloatingAgentOverlay(private val service: AccessibilityService) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val wm get() = service.getSystemService(WindowManager::class.java)
+    private var session: Session? = null
+    private var receiverRegistered = false
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) hide()
+        }
+    }
+
+    private class WindowOwner : LifecycleOwner, SavedStateRegistryOwner {
+        private val registry = LifecycleRegistry(this)
+        private val state = SavedStateRegistryController.create(this)
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry: SavedStateRegistry get() = state.savedStateRegistry
+
+        fun start() {
+            state.performAttach()
+            state.performRestore(null)
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun stop() { registry.currentState = Lifecycle.State.DESTROYED }
+    }
+
+    private data class Area(val width: Int, val height: Int, val left: Int, val top: Int)
+    private class Session(
+        val root: FrameLayout, val view: ComposeView, val owner: WindowOwner,
+        val sim: PetSim, val art: BeepArt, val frame: FloatArray,
+        val params: WindowManager.LayoutParams, val area: Area
+    )
+
+    fun toggle(): Boolean {
+        if (session != null) {
+            hide()
+            return true
+        }
+        return show()
+    }
+
+    private fun screenArea(manager: WindowManager): Area {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val metrics = manager.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            return Area(
+                metrics.bounds.width() - insets.left - insets.right,
+                metrics.bounds.height() - insets.top - insets.bottom,
+                insets.left, insets.top
+            )
+        }
+        @Suppress("DEPRECATION")
+        val display = manager.defaultDisplay
+        val size = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        display.getSize(size)
+        return Area(size.x, size.y, 0, 0)
+    }
+
+    @SuppressLint("RtlHardcoded") // Window coordinates are physical screen coordinates, not text direction.
+    private fun show(): Boolean {
+        if (service.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return false
+        val manager = wm ?: return false
+        return try {
+            val area = screenArea(manager)
+            if (area.width <= 0 || area.height <= 0) return false
+            // Keep the actual touch window small. The default tune rests after 5 s;
+            // don't wander over a person's input until they explicitly drag the bot.
+            val density = service.resources.displayMetrics.density
+            val sim = PetSim(density)
+            val art = BeepArt(density, 0)
+            sim.art = art
+            sim.tuning = PetTuning(wander = false)
+            sim.boundsW = area.width.toFloat()
+            sim.boundsH = area.height.toFloat()
+            val frame = FloatArray(4).also { art.windowFrame(sim, it) }
+            val width = (frame[2] - frame[0]).roundToInt().coerceAtLeast(1)
+            val height = (frame[3] - frame[1]).roundToInt().coerceAtLeast(1)
+            if (width > area.width || height > area.height) return false
+            sim.step(1f / 60f)
+            val lp = WindowManager.LayoutParams(
+                width, height,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.LEFT }
+            val owner = WindowOwner()
+            val root = object : FrameLayout(service) {
+                override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = true
+            }
+            root.setViewTreeLifecycleOwner(owner)
+            root.setViewTreeSavedStateRegistryOwner(owner)
+            val view = ComposeView(service)
+            root.addView(view, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+            ))
+            view.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            val ses = Session(root, view, owner, sim, art, frame, lp, area)
+            session = ses
+            snapPosition(ses)
+            sim.hapticLight = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            sim.hapticStrong = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+            root.contentDescription = "Floating robot. Drag to move; hold to close."
+            root.isClickable = true
+            installTouch(ses)
+            view.setContent {
+                Box(Modifier.fillMaxSize()) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        // Only draw and placement observe the simulation's frame signal.
+                        @Suppress("UNUSED_VARIABLE")
+                        val frameTick = sim.frame
+                        translate(
+                            left = -frame[0] - size.width / 2f,
+                            top = -frame[1] - size.height / 2f
+                        ) { drawPet(sim, art) }
+                    }
+                    if (sim.speechVisible && sim.speechText.isNotBlank()) {
+                        Text(
+                            text = sim.speechText,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                                .padding(2.dp)
+                                .background(Color(0xDC19283B), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            color = Color(0xFFF0F6FF),
+                            textAlign = TextAlign.Center,
+                            fontSize = 10.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+                LaunchedEffect(sim) { petLoop(sim) }
+                LaunchedEffect(sim) {
+                    snapshotFlow { sim.frame }.collect {
+                        if (session === ses && snapPosition(ses) && view.isAttachedToWindow) {
+                            try {
+                                manager.updateViewLayout(root, lp)
+                            } catch (e: RuntimeException) {
+                                Log.w(TAG, "Overlay lost its window", e)
+                                handler.post { if (session === ses) hide() }
+                            }
+                        }
+                    }
+                }
+            }
+            owner.start()
+            manager.addView(root, lp)
+            registerScreenOff()
+            true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not show floating robot", e)
+            hide()
+            false
+        }
+    }
+
+    /** Clamp the entire touch window, including animation headroom, to usable screen bounds. */
+    private fun snapPosition(ses: Session): Boolean {
+        val p = ses.params
+        val f = ses.frame
+        val area = ses.area
+        // Clamp window placement independently of the sim's smaller body bounds.
+        val x = (ses.sim.x + f[0]).roundToInt().coerceIn(0, (area.width - p.width).coerceAtLeast(0))
+        val y = (ses.sim.y + f[1]).roundToInt().coerceIn(0, (area.height - p.height).coerceAtLeast(0))
+        val px = x + area.left
+        val py = y + area.top
+        val changed = p.x != px || p.y != py
+        p.x = px
+        p.y = py
+        return changed
+    }
+
+    @SuppressLint("ClickableViewAccessibility") // The same draggable surface exposes a click and description.
+    private fun installTouch(ses: Session) {
+        val view = ses.root
+        val sim = ses.sim
+        val slop = ViewConfiguration.get(service).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var lastX = 0f
+        var lastY = 0f
+        var dragging = false
+        var held = false
+        var lastTap = 0L
+        val close = Runnable {
+            held = true
+            if (session === ses && !dragging) hide()
+        }
+        view.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    lastX = downX
+                    lastY = downY
+                    dragging = false
+                    held = false
+                    sim.onPress(if (event.x + ses.frame[0] < 0) -1 else 1)
+                    handler.postDelayed(close, ViewConfiguration.getLongPressTimeout().toLong())
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val x = event.rawX
+                    val y = event.rawY
+                    if (!dragging && hypot(x - downX, y - downY) > slop) {
+                        dragging = true
+                        handler.removeCallbacks(close)
+                        sim.onDragStart()
+                    }
+                    if (dragging) {
+                        sim.onDrag(x - lastX, y - lastY)
+                    }
+                    lastX = x
+                    lastY = y
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(close)
+                    if (dragging) sim.onDragEnd(0f, 0f)
+                    else if (!held) {
+                        if (lastTap != 0L && event.eventTime - lastTap < ViewConfiguration.getDoubleTapTimeout()) {
+                            lastTap = 0L
+                            sim.onDoubleTap()
+                        } else {
+                            lastTap = event.eventTime
+                            sim.onTap()
+                        }
+                        view.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                    handler.removeCallbacks(close)
+                    if (dragging) sim.onDragEnd(0f, 0f)
+                    dragging = false
+                    held = true
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    /** Visual state only; callers may connect their own agent in a future feature. */
+    fun setWorking(working: Boolean, succeeded: Boolean = false) {
+        val sim = session?.sim ?: return
+        if (working) {
+            sim.setAgentWorking(true)
+        } else if (succeeded) {
+            if (sim.agentWorking) {
+                sim.setAgentWorking(false, celebrateOnStop = false)
+                sim.celebrate()
+            }
+        } else {
+            // Avoid celebrating a failure or cancellation.
+            sim.setAgentWorking(false, celebrateOnStop = false)
+        }
+    }
+
+    fun onConfigurationChanged() {
+        if (session != null) {
+            hide()
+            show()
+        }
+    }
+
+    private fun registerScreenOff() {
+        if (receiverRegistered) return
+        val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        ContextCompat.registerReceiver(service, screenOff, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        receiverRegistered = true
+    }
+
+    fun hide() {
+        handler.removeCallbacksAndMessages(null)
+        val ses = session
+        session = null
+        if (receiverRegistered) {
+            receiverRegistered = false
+            runCatching { service.unregisterReceiver(screenOff) }
+        }
+        if (ses == null) return
+        runCatching { wm?.removeViewImmediate(ses.root) }
+        runCatching { ses.view.disposeComposition() }
+        runCatching { ses.owner.stop() }
+    }
+
+    private companion object { const val TAG = "FloatingAgent" }
+}

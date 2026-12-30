@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +18,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.musheer360.swiftslate.api.GeminiClient
 import com.musheer360.swiftslate.api.OpenAICompatibleClient
+import com.musheer360.swiftslate.floating.FloatingAgentOverlay
 import com.musheer360.swiftslate.manager.CommandManager
 import com.musheer360.swiftslate.manager.KeyManager
 import com.musheer360.swiftslate.manager.StatsManager
@@ -49,6 +51,7 @@ class AssistantService : AccessibilityService() {
     private lateinit var keyManager: KeyManager
     private lateinit var commandManager: CommandManager
     private lateinit var statsManager: StatsManager
+    private val floatingAgent by lazy { FloatingAgentOverlay(this) }
     private val client = GeminiClient()
     private val openAIClient = OpenAICompatibleClient()
     private val serviceJob = SupervisorJob()
@@ -146,6 +149,7 @@ class AssistantService : AccessibilityService() {
         val runnable = Runnable {
             if (isProcessing.get()) {
                 currentJob?.cancel()
+                floatingAgent.setWorking(false)
                 isProcessing.set(false)
             }
         }
@@ -258,6 +262,18 @@ class AssistantService : AccessibilityService() {
 
         val precedingText = text.substring(0, text.length - command.trigger.length)
         val cleanText = precedingText.trim()
+
+        if (command.isBuiltIn && command.trigger.drop(1) == "agent") {
+            if (!isProcessing.compareAndSet(false, true)) {
+                source.safeRecycle()
+                return
+            }
+            startWatchdog()
+            cancelPendingProcessingReset()
+            currentJob?.cancel()
+            handleFloatingAgent(source, text, precedingText)
+            return
+        }
 
         if (command.trigger.endsWith("undo") && command.isBuiltIn) {
             if (!isProcessing.compareAndSet(false, true)) {
@@ -473,7 +489,9 @@ class AssistantService : AccessibilityService() {
             val thisJob = coroutineContext[Job]
             val originalText = text
             var spinnerJob: Job? = null
+            var agentSucceeded = false
             try {
+                withContext(Dispatchers.Main) { floatingAgent.setWorking(true) }
                 val outcome = withTimeout(90_000) {
                     runTextCommand(
                         applicationContext, keyManager, client, openAIClient,
@@ -501,6 +519,7 @@ class AssistantService : AccessibilityService() {
                             lastUndoSourceId = sourceId(source)
                             performHapticFeedback(HapticKind.CONFIRM)
                             statsManager.recordUsage(command.trigger)
+                            agentSucceeded = true
                         }
                     }
                     is CommandOutcome.Refusal -> {
@@ -554,10 +573,60 @@ class AssistantService : AccessibilityService() {
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
                     if (currentJob === thisJob) {
+                        floatingAgent.setWorking(false, agentSucceeded)
                         cancelWatchdog()
                         scheduleProcessingReset()
                     }
                     spinnerJob?.cancel()
+                    recycleIfUnowned(source)
+                }
+            }
+        }
+    }
+
+    /** The local overlay trigger never sends text to an AI provider or changes the clipboard. */
+    private fun handleFloatingAgent(source: AccessibilityNodeInfo, original: String, preceding: String) {
+        currentJob = serviceScope.launch {
+            val thisJob = coroutineContext[Job]
+            try {
+                withContext(Dispatchers.Main) {
+                    // Don't overwrite a user who has already typed more or switched editors.
+                    if (!source.refresh() || source.text?.toString() != original || !source.isEditable) {
+                        return@withContext
+                    }
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, preceding)
+                    }
+                    if (!source.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                        performHapticFeedback(HapticKind.REJECT)
+                        showToast(getString(R.string.toast_replace_failed))
+                        return@withContext
+                    }
+                    delay(100)
+                    if (!source.refresh() || (source.text?.toString().orEmpty() != preceding &&
+                        !(preceding.isEmpty() && source.isShowingHintText))) {
+                        performHapticFeedback(HapticKind.REJECT)
+                        showToast(getString(R.string.toast_replace_failed))
+                        return@withContext
+                    }
+                    if (floatingAgent.toggle()) {
+                        performHapticFeedback(HapticKind.CONFIRM)
+                    } else {
+                        performHapticFeedback(HapticKind.REJECT)
+                        showToast(getString(R.string.floating_agent_unavailable))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Floating robot trigger failed", e)
+                showToast(getString(R.string.floating_agent_unavailable))
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    if (currentJob === thisJob) {
+                        cancelWatchdog()
+                        scheduleProcessingReset()
+                    }
                     recycleIfUnowned(source)
                 }
             }
@@ -1025,7 +1094,13 @@ class AssistantService : AccessibilityService() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        floatingAgent.onConfigurationChanged()
+    }
+
     override fun onInterrupt() {
+        floatingAgent.hide()
         flushPendingClipRestore()
         isProcessing.set(false)
         currentJob?.cancel()
@@ -1039,6 +1114,7 @@ class AssistantService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        floatingAgent.hide()
         super.onDestroy()
         flushPendingClipRestore()
         isProcessing.set(false)
