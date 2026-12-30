@@ -1,6 +1,11 @@
 import java.io.File
 import java.net.URI
 import java.security.MessageDigest
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     id("com.android.application")
@@ -97,7 +102,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/ocrAssets"))
     buildFeatures {
         compose = true
         buildConfig = true
@@ -151,20 +155,24 @@ dependencies {
 
 // Pinned open-source OCR models, fetched at build time, verified as Git blob objects,
 // and bundled in the APK. No user screenshots or runtime model downloads are involved.
-val ocrModelsDir = layout.buildDirectory.dir("generated/ocrAssets/tessdata")
-val prepareOcrModels by tasks.registering {
+abstract class PrepareOcrModels : DefaultTask() {
+    @get:Input
     val revision = "88169441a5a6de8aa40939d709b3db1ab4270774"
-    val models = mapOf(
+    private val models = mapOf(
         "eng.traineddata" to Pair(4113088, "bbef4675053b5b468cdb477053e28b1c698ba08e"),
         "ben.traineddata" to Pair(855841, "7e9054d1de309714009a85555f5276168d41af9c"),
         "hin.traineddata" to Pair(1122751, "a8f0aaec09378115b12a2c6287c57695d082aea2"),
         "LICENSE" to Pair(11358, "d645695673349e3947e8e5ae42332d0ac3164cd7")
     )
-    inputs.property("revision", revision)
-    inputs.property("modelHashes", models.mapValues { it.value.second })
-    outputs.dir(ocrModelsDir)
-    doLast {
-        val folder = ocrModelsDir.get().asFile
+    @get:Input
+    val modelManifest: Map<String, String> = models.mapValues { it.value.first.toString() + ":" + it.value.second }
+
+    @get:OutputDirectory
+    abstract val outputDirectory: DirectoryProperty
+
+    @TaskAction
+    fun prepare() {
+        val folder = outputDirectory.get().asFile.resolve("tessdata")
         check(folder.isDirectory || folder.mkdirs())
         for ((name, spec) in models) {
             val file = folder.resolve(name)
@@ -200,4 +208,14 @@ val prepareOcrModels by tasks.registering {
         }
     }
 }
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(prepareOcrModels) }
+
+// Wire each variant's generated assets through the supported Android Gradle Plugin API.
+// AGP supplies the output directory and schedules this task before merging assets.
+androidComponents {
+    onVariants { variant ->
+        val task = tasks.register<PrepareOcrModels>(
+            "prepare" + variant.name.replaceFirstChar { it.uppercaseChar() } + "OcrModels"
+        )
+        variant.sources.assets?.addGeneratedSourceDirectory(task, PrepareOcrModels::outputDirectory)
+    }
+}
