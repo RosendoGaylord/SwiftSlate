@@ -100,6 +100,7 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
     val sources by PetStore.sources.collectAsState()
     var editing by remember { mutableStateOf<String?>(null) }
     var store by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<Pair<String,CompletableDeferred<Boolean>>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
@@ -120,7 +121,13 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
         }
     }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) install { PetPacks.importUri(ctx,uri) }
+        if(uri!=null) install { PetPacks.importWithReview(ctx,uri) { manifest,notes,replacing,_ ->
+            val answer=CompletableDeferred<Boolean>()
+            withContext(Dispatchers.Main) {
+                review=Pair((if(replacing) "Replace existing pet? " else "Import pet? ")+manifest.name+"\n"+manifest.author+" · "+manifest.license+"\n"+notes.joinToString("\n").take(300),answer)
+            }
+            answer.await()
+        } ?: throw CancellationException("Import cancelled") }
     }
     Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -184,6 +191,12 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
             }
         }
     }
+    review?.let { (details,answer) ->
+        fun finish(ok:Boolean) { review=null; answer.complete(ok) }
+        AlertDialog(onDismissRequest={finish(false)},title={Text("Review pack")},text={Text(details)},
+            confirmButton={TextButton(onClick={finish(true)}){Text("Continue")}},
+            dismissButton={TextButton(onClick={finish(false)}){Text("Cancel")}})
+    }
     editing?.let { id ->
         val pack=packs.firstOrNull { "pack:"+it.id==id }
         AlertDialog(onDismissRequest={editing=null},title={Text(pack?.name ?: id)},text={
@@ -196,7 +209,7 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
                     if(id=="Frost") TogglePet("Axe",data.optBoolean("axe",true)){set("axe",it)}
                     if(id=="Mochi") TogglePet("Bell",data.optBoolean("bell",true)){set("bell",it)}
                 } else {
-                    if(pack.looks.isNotEmpty()) Choices("Look",pack.looks,data.optInt("look$id")){set("look$id",it)}
+                    if(pack.looks.isNotEmpty()) Choices("Look",listOf("Original")+pack.looks,data.optInt("look$id")){set("look$id",it)}
                     Slider(data.optInt("hue$id").toFloat(),{set("hue$id",it.roundToInt())},valueRange=0f..360f)
                     Text("Hue "+data.optInt("hue$id")+"°")
                     PetRange("Saturation",data.optInt("sat$id",100),0,200){set("sat$id",it)}
@@ -209,7 +222,7 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
         },confirmButton={TextButton(onClick={set("pet",id);editing=null}) {Text("Use")}},
             dismissButton={TextButton(onClick={editing=null}) {Text("Close")}})
     }
-    if(store) AlertDialog(onDismissRequest={store=false},title={Text("Pet Store")},text={
+    if(store && review==null) AlertDialog(onDismissRequest={store=false},title={Text("Pet Store")},text={
         androidx.compose.foundation.lazy.LazyColumn {
             item {
                 if(cats.isEmpty() || cats.values.any { it.loading }) LinearProgressIndicator()
@@ -221,7 +234,21 @@ internal fun PetsDialog(keys:KeyManager, dismiss:()->Unit) {
                 Text(e.emoji+" "+e.name,style=MaterialTheme.typography.titleMedium)
                 Text(e.description)
                 Text(e.authors.joinToString()+" · "+e.license,style=MaterialTheme.typography.bodySmall)
-                Button(enabled=!busy,onClick={install { PetStore.install(e).getOrThrow() }}) { Text("Install · "+e.size/1024+" KB") }
+                val state=PetStore.stateOf(e,packs)
+                val label=when(state) {
+                    PetStore.State.GET -> "Install"
+                    PetStore.State.UPDATE -> "Update"
+                    PetStore.State.INSTALLED -> "Installed"
+                    PetStore.State.OTHER -> "Replace local pet"
+                }
+                Button(enabled=!busy && state!=PetStore.State.INSTALLED,onClick={install {
+                    if(state==PetStore.State.OTHER) {
+                        val answer=CompletableDeferred<Boolean>()
+                        review=Pair("Replace the local copy of "+e.name+"?",answer)
+                        if(!answer.await()) throw CancellationException("Cancelled")
+                    }
+                    PetStore.install(e).getOrThrow()
+                }}) { Text(label+" · "+e.size/1024+" KB") }
             }
         }
     },confirmButton={TextButton(onClick={store=false}){Text("Close")}})

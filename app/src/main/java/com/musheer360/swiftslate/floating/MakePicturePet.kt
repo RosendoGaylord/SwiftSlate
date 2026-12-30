@@ -20,7 +20,7 @@ internal suspend fun makePicturePet(ctx:Context,keys:KeyManager,description:Stri
     val rows=raw.lineSequence().map { it.trim().uppercase() }.filter { it.matches(Regex("[.KWBGRYPVO]{8,32}")) }.take(32).toList()
     require(rows.size>=8 && rows.any { row -> row.any { it!='.' } }) { "The model returned an invalid grid. Try a simpler description." }
     val palette=JSONObject()
-    "KWBGRYPVO".zip(listOf("#172137","#FFFFFF","#49BFFF","#44CB96","#F55759","#FFDB52","#FF91C8","#9472F8","#FF963D")).forEach { (k,v)->palette.put(k.toString(),v) }
+    "KWBGRYPVO".toList().zip(listOf("#172137","#FFFFFF","#49BFFF","#44CB96","#F55759","#FFDB52","#FF91C8","#9472F8","#FF963D")).forEach { (k,v)->palette.put(k.toString(),v) }
     val pixels=JSONObject().put("palette",palette).put("frames",JSONArray().put(JSONArray(rows)))
     val args=JSONObject().put("id","pixel-"+System.currentTimeMillis()).put("name",description.take(24).trim())
         .put("pixel_art",true).put("animations",JSONObject().put("idle",JSONObject().put("pixels",pixels)))
