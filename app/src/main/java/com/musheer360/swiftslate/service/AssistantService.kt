@@ -19,6 +19,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.musheer360.swiftslate.api.GeminiClient
 import com.musheer360.swiftslate.api.OpenAICompatibleClient
 import com.musheer360.swiftslate.floating.FloatingAgentOverlay
+import com.musheer360.swiftslate.floating.live.LiveReplyController
 import com.musheer360.swiftslate.manager.CommandManager
 import com.musheer360.swiftslate.manager.KeyManager
 import com.musheer360.swiftslate.manager.StatsManager
@@ -51,7 +52,33 @@ class AssistantService : AccessibilityService() {
     private lateinit var keyManager: KeyManager
     private lateinit var commandManager: CommandManager
     private lateinit var statsManager: StatsManager
-    private val floatingAgent by lazy { FloatingAgentOverlay(this) }
+    private val floatingAgent: FloatingAgentOverlay by lazy {
+        FloatingAgentOverlay(
+            this,
+            onModeSelected = { mode ->
+                if (::keyManager.isInitialized && ::commandManager.isInitialized) liveReply.start(mode)
+                else overlayToast.show(getString(R.string.floating_agent_unavailable))
+            },
+            onStopLive = { if (liveReplyDelegate.isInitialized()) liveReply.stop() }
+        )
+    }
+    private val liveReplyDelegate: Lazy<LiveReplyController> = lazy {
+        LiveReplyController(
+            service = this,
+            scope = serviceScope,
+            generate = { prompt, text ->
+                runTextCommand(applicationContext, keyManager, client, openAIClient, prompt, text)
+            },
+            busy = { isProcessing.get() },
+            acquireInput = { isProcessing.compareAndSet(false, true) },
+            releaseInput = { isProcessing.set(false) },
+            safeOutput = { text -> commandManager.findCommand(text) == null },
+            showMode = { floatingAgent.setLiveMode(it) },
+            working = { working, success -> floatingAgent.setWorking(working, success) },
+            notify = { message -> overlayToast.show(message) }
+        )
+    }
+    private val liveReply: LiveReplyController by liveReplyDelegate
     private val client = GeminiClient()
     private val openAIClient = OpenAICompatibleClient()
     private val serviceJob = SupervisorJob()
@@ -178,6 +205,9 @@ class AssistantService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         try {
+            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && liveReplyDelegate.isInitialized()) {
+                liveReply.onWindowChanged(event.packageName?.toString())
+            }
             handleAccessibilityEvent(event)
         } catch (e: Exception) {
             // AccessibilityNodeInfo methods throw IllegalStateException when the underlying

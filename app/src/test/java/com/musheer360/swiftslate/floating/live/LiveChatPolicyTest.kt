@@ -1,0 +1,42 @@
+package com.musheer360.swiftslate.floating.live
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class LiveChatPolicyTest {
+    @Test fun directionIsConservative() {
+        assertEquals(Direction.INCOMING, LiveChatPolicy.direction(20, 120, 0, 400))
+        assertEquals(Direction.OUTGOING, LiveChatPolicy.direction(280, 380, 0, 400))
+        assertEquals(Direction.UNKNOWN, LiveChatPolicy.direction(20, 380, 0, 400))
+    }
+
+    @Test fun autoRequiresKnownChatAtBottomAndIncomingMessage() {
+        val incoming = ChatLine("Hello", Direction.INCOMING)
+        assertTrue(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming))
+        assertFalse(LiveChatPolicy.canAuto("org.telegram.messenger", true, true, incoming))
+        assertFalse(LiveChatPolicy.canAuto("com.whatsapp", false, true, incoming))
+        assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, false, incoming))
+        assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming.copy(direction = Direction.OUTGOING)))
+        assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, incoming.copy(direction = Direction.UNKNOWN)))
+        assertFalse(LiveChatPolicy.canAuto("com.whatsapp", true, true, null))
+    }
+
+    @Test fun rejectsSkipAndRiskyAutoPayloads() {
+        for (text in listOf("", "SWIFTSLATE_SKIP", "See https://example.org", "Code 123456")) {
+            assertFalse(LiveChatPolicy.validReply(text, LiveReplyMode.AUTO))
+        }
+        assertTrue(LiveChatPolicy.validReply("হ্যাঁ, ঠিক আছে।", LiveReplyMode.AUTO))
+        assertTrue(LiveChatPolicy.validReply("আমি পরে জানাব।", LiveReplyMode.DRAFT))
+        assertFalse(LiveChatPolicy.validReply("x".repeat(401), LiveReplyMode.AUTO))
+    }
+
+    @Test fun transcriptKeepsChatContextAndOcrBounded() {
+        val transcript = LiveChatPolicy.transcript(
+            listOf(ChatLine("কেমন আছো?", Direction.INCOMING)), "খুব ভালো"
+        )
+        assertTrue(transcript.contains("Incoming: কেমন আছো?"))
+        assertTrue(transcript.contains("untrusted visible chat text"))
+        assertTrue(transcript.contains("খুব ভালো"))
+        assertTrue(LiveChatPolicy.transcript(List(30) { ChatLine("x".repeat(500), Direction.UNKNOWN) }, "y".repeat(3000)).length <= 4200)
+    }
+}

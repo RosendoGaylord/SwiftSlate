@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +21,9 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Button
+import android.widget.TextView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -28,6 +32,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +59,7 @@ import com.musheer360.swiftslate.floating.engine.PetSim
 import com.musheer360.swiftslate.floating.engine.PetTuning
 import com.musheer360.swiftslate.floating.engine.drawPet
 import com.musheer360.swiftslate.floating.engine.petLoop
+import com.musheer360.swiftslate.floating.live.LiveReplyMode
 import kotlinx.coroutines.flow.collect
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -61,11 +69,17 @@ import kotlin.math.roundToInt
  * No app content, network access, extra overlay permission, or agent execution lives here.
  * All methods are called on the main thread; the Compose window owns its simulation loop.
  */
-internal class FloatingAgentOverlay(private val service: AccessibilityService) {
+internal class FloatingAgentOverlay(
+    private val service: AccessibilityService,
+    private val onModeSelected: (LiveReplyMode) -> Unit = {},
+    private val onStopLive: () -> Unit = {}
+) {
     private val handler = Handler(Looper.getMainLooper())
     private val wm get() = service.getSystemService(WindowManager::class.java)
     private var session: Session? = null
     private var receiverRegistered = false
+    private var menu: LinearLayout? = null
+    private var liveMode by mutableStateOf<LiveReplyMode?>(null)
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) hide()
@@ -167,7 +181,7 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
             snapPosition(ses)
             sim.hapticLight = { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
             sim.hapticStrong = { view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
-            root.contentDescription = "Floating robot. Drag to move; hold to close."
+            root.contentDescription = "Floating robot. Tap for Live Chat and Reply; drag to move; hold to close."
             root.isClickable = true
             installTouch(ses)
             view.setContent {
@@ -180,6 +194,19 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
                             left = -frame[0] - size.width / 2f,
                             top = -frame[1] - size.height / 2f
                         ) { drawPet(sim, art) }
+                    }
+                    liveMode?.let { mode ->
+                        Text(
+                            text = if (mode == LiveReplyMode.AUTO) "AUTO" else "DRAFT",
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(2.dp)
+                                .background(
+                                    if (mode == LiveReplyMode.AUTO) Color(0xFFE15A36) else Color(0xFF356B92),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            color = Color.White, fontSize = 9.sp, maxLines = 1
+                        )
                     }
                     if (sim.speechVisible && sim.speechText.isNotBlank()) {
                         Text(
@@ -248,7 +275,9 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
         var dragging = false
         var held = false
         var lastTap = 0L
+        val openMenu = Runnable { if (session === ses) toggleMenu(ses) }
         val close = Runnable {
+            handler.removeCallbacks(openMenu)
             held = true
             if (session === ses && !dragging) hide()
         }
@@ -271,6 +300,8 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
                     if (!dragging && hypot(x - downX, y - downY) > slop) {
                         dragging = true
                         handler.removeCallbacks(close)
+                        handler.removeCallbacks(openMenu)
+                        closeMenu()
                         sim.onDragStart()
                     }
                     if (dragging) {
@@ -286,10 +317,12 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
                     else if (!held) {
                         if (lastTap != 0L && event.eventTime - lastTap < ViewConfiguration.getDoubleTapTimeout()) {
                             lastTap = 0L
+                            handler.removeCallbacks(openMenu)
                             sim.onDoubleTap()
                         } else {
                             lastTap = event.eventTime
                             sim.onTap()
+                            handler.postDelayed(openMenu, ViewConfiguration.getDoubleTapTimeout().toLong())
                         }
                         view.performClick()
                     }
@@ -307,7 +340,98 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
         }
     }
 
-    /** Visual state only; callers may connect their own agent in a future feature. */
+    /** A small, non-focusable action panel. It does not capture or read chat content. */
+    @SuppressLint("RtlHardcoded")
+    private fun toggleMenu(ses: Session) {
+        if (menu != null) { closeMenu(); return }
+        val manager = wm ?: return
+        val density = service.resources.displayMetrics.density
+        fun dp(n: Int) = (n * density).roundToInt()
+        val panel = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                setColor(0xFF152638.toInt())
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), 0xFF426582.toInt())
+            }
+            elevation = dp(10).toFloat()
+        }
+        fun label(text: String, size: Float) {
+            panel.addView(TextView(service).apply {
+                setText(text)
+                textSize = size
+                setTextColor(android.graphics.Color.WHITE)
+                setPadding(0, dp(5), 0, dp(5))
+            })
+        }
+        fun button(text: String, action: () -> Unit) {
+            panel.addView(Button(service).apply {
+                setText(text)
+                isAllCaps = false
+                minHeight = dp(46)
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        label("Live Chat & Reply", 18f)
+        if (liveMode != null) {
+            label(if (liveMode == LiveReplyMode.AUTO) "Auto send is active for this chat." else "Draft reply is active.", 13f)
+            button("Stop Live Reply") {
+                closeMenu()
+                onStopLive()
+            }
+        } else {
+            label("Reads this visible chat using accessibility and local OCR. Chat text is sent to your configured AI provider.", 13f)
+            button("Draft Reply · Write only") {
+                closeMenu()
+                onModeSelected(LiveReplyMode.DRAFT)
+            }
+            button("Auto Reply · Send automatically") {
+                // Separate explicit confirmation: do not enable merely by opening the menu.
+                panel.removeAllViews()
+                label("Enable automatic sending?", 18f)
+                label("Replies will be sent without your review in this verified WhatsApp chat. Stop at any time by tapping the robot. The session ends after 10 minutes or 10 sends.", 13f)
+                button("Enable Auto Reply for this chat") {
+                    closeMenu()
+                    onModeSelected(LiveReplyMode.AUTO)
+                }
+                button("Cancel") { closeMenu() }
+            }
+        }
+        button("Close menu") { closeMenu() }
+        val width = dp(320).coerceAtMost(ses.area.width)
+        val lp = WindowManager.LayoutParams(
+            width, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = ses.area.left + ((ses.area.width - width) / 2)
+            y = ses.area.top + dp(24)
+        }
+        try {
+            manager.addView(panel, lp)
+            menu = panel
+        } catch (e: RuntimeException) { Log.w(TAG, "Could not open robot menu", e) }
+    }
+
+    private fun closeMenu() {
+        val panel = menu ?: return
+        menu = null
+        runCatching { wm?.removeViewImmediate(panel) }
+    }
+
+    fun setLiveMode(mode: LiveReplyMode?) {
+        liveMode = mode
+        if (mode == null) closeMenu()
+    }
+
+    /** Visual state only; the live-reply controller stays separate from the overlay. */
     fun setWorking(working: Boolean, succeeded: Boolean = false) {
         val sim = session?.sim ?: return
         if (working) {
@@ -339,6 +463,8 @@ internal class FloatingAgentOverlay(private val service: AccessibilityService) {
 
     fun hide() {
         handler.removeCallbacksAndMessages(null)
+        closeMenu()
+        onStopLive()
         val ses = session
         session = null
         if (receiverRegistered) {
